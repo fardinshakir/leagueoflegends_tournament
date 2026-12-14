@@ -499,6 +499,14 @@ async def info(ctx: discord.ApplicationContext,
     await ctx.respond(embed=build_embed(dict(row)))
 
 
+async def post_public(ctx, embed):
+    """An ordinary channel message. A follow-up to a private reply shows everyone else "Message could not be loaded"."""
+    try:
+        await ctx.channel.send(ctx.author.mention, embed=embed, allowed_mentions=discord.AllowedMentions.none())   # named, not pinged
+    except (discord.Forbidden, AttributeError):            # the bot can't write in this channel: better a follow-up than nothing
+        await ctx.followup.send(embed=embed)
+
+
 async def show_unregistered(ctx, riot_id):
     """A live card for an account that isn't registered. Private, and nothing is saved."""
     await ctx.defer(ephemeral=True)
@@ -532,8 +540,8 @@ async def save_and_post(ctx, riot_id=None, puuid=None, verified=False):
         await ctx.respond("Something went wrong talking to Riot. Try again in a minute.")
         return False
 
-    await ctx.delete()  # drop the private "thinking" placeholder, then post the card publicly
-    await ctx.followup.send(embed=build_embed(p))
+    await post_public(ctx, build_embed(p))
+    await ctx.delete()  # drop the private "thinking" placeholder
     return True
 
 
@@ -594,10 +602,7 @@ async def profile_worker():
         log(f"[profile] {p['game_name']}#{p['tag_line']}: loaded, {profile_queue.qsize()} still waiting")
         if ctx is not None:
             try:
-                try:
-                    await ctx.followup.send(embed=build_embed(p))
-                except discord.HTTPException:                  # the interaction expires after 15 minutes
-                    await ctx.channel.send(ctx.author.mention, embed=build_embed(p))
+                await post_public(ctx, build_embed(p))
             except discord.HTTPException as e:
                 log(f"[profile] couldn't post the card ({e})")
 
@@ -725,6 +730,30 @@ async def unverified(ctx: discord.ApplicationContext):
     await ctx.respond(embed=embed, ephemeral=True)
 
 
+@bot.slash_command(description="Who is waiting to be verified (bot owner only)")
+async def inqueue(ctx: discord.ApplicationContext):
+    if not await bot.is_owner(ctx.author):
+        return await ctx.respond("Only the bot owner can see this.", ephemeral=True)
+    now = time.time()
+    icon = db.execute("SELECT discord_id, game_name, tag_line, expires_at FROM pending_registrations WHERE expires_at > ? "
+                      "ORDER BY expires_at", (now,)).fetchall()
+    stats = db.execute("SELECT discord_id, game_name, tag_line FROM players WHERE verified = 1 AND summoner_level IS NULL "
+                       "ORDER BY verified_at").fetchall()
+
+    def last_check(uid):
+        when = checked.get(uid, (None, None))[1]
+        return f"checked {int(now - when)}s ago" if when else "not checked yet"
+
+    def lines(rows, extra):
+        out = [f"<@{r['discord_id']}> · **{r['game_name']}#{r['tag_line']}**{extra(r)}" for r in rows[:15]]
+        return "\n".join(out + ([f"…and {len(rows) - 15} more"] if len(rows) > 15 else [])) or "Nobody"
+    embed = discord.Embed(title="Verification queue", color=0x94A3B8)
+    embed.add_field(name=f"Waiting for the icon ({len(icon)})", inline=False,
+                    value=lines(icon, lambda r: f" · {int((r['expires_at'] - now) / 60)} min left · {last_check(r['discord_id'])}")[:1024])
+    embed.add_field(name=f"Verified, stats loading ({len(stats)})", inline=False, value=lines(stats, lambda r: "")[:1024])
+    await ctx.respond(embed=embed, ephemeral=True)
+
+
 team = bot.create_group("team", "Create and manage teams")
 
 
@@ -823,8 +852,8 @@ async def team_create(ctx: discord.ApplicationContext, name: discord.Option(str,
     except sqlite3.IntegrityError:
         return await ctx.respond("Couldn't create the team: one of the players joined another team a moment ago. Try again.")
 
-    await ctx.delete()                        # drop the private placeholder, then announce it publicly
-    await ctx.followup.send(embed=team_embed(name, lanes, captain, ctx.author, pool_average()))
+    await post_public(ctx, team_embed(name, lanes, captain, ctx.author, pool_average()))
+    await ctx.delete()                        # drop the private placeholder
 
 
 bot.run(os.environ["DISCORD_TOKEN"])

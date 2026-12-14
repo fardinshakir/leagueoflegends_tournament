@@ -75,7 +75,7 @@ async def verify_checks():
 
     bot.update(fetch_player=fetch_player, grant_roles=grant_roles, build_embed=lambda p: p["game_name"])
     ctx = types.SimpleNamespace(author=types.SimpleNamespace(id=7, mention="@ann"), respond=respond,
-                                followup=types.SimpleNamespace(send=post))
+                                followup=types.SimpleNamespace(send=post), channel=types.SimpleNamespace(send=post))
     reg = {"puuid": "p1", "game_name": "Ann", "tag_line": "NA1", "icon": 5}
 
     wearing = [1]
@@ -141,6 +141,16 @@ async def verify_checks():
     await bot["info"].callback(who, None, "Zed#NA1")
     assert "isn't registered" in sent[0] and "Ahri" in sent[1], sent
     assert db.execute("SELECT count(*) FROM players").fetchone()[0] == before
+
+    # /inqueue lists whoever is waiting, for the owner only
+    bot["start_registration"](8, {"puuid": "p8", "game_name": "Bo", "tag_line": "NA1", "icon_id": 1})
+    bot["build_embed"] = None
+    sent.clear()
+    await bot["inqueue"].callback(who)
+    assert "Bo#NA1" in sent[0].fields[0].value and "not checked yet" in sent[0].fields[0].value, sent[0].fields
+    owner[0] = False
+    await bot["inqueue"].callback(who)
+    assert sent[1] == "Only the bot owner can see this."
 
     # errors reach the owner's DMs, and a repeating one is sent once
     dms = []
