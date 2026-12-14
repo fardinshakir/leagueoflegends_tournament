@@ -34,6 +34,7 @@ python web/server.py                             # the site, at http://127.0.0.1
 | `RIOT_MATCH_COUNT` | games sampled instantly at registration so the profile isn't empty (default 20) |
 | `SYNC_CALLS_PER_2MIN` | Riot calls the background sync may use (default 50 of the dev key's 100 per 2 min) |
 | `RIOT_MAX_GAMES` | most games analysed per player (default 2000) |
+| `RIOT_LIMITS` | your key's limits as `calls/seconds` pairs (default `20/1,100/120`, a development or personal key; production is `500/10,30000/600`). Calls queue rather than fail: commands first, then new players' stats, then history |
 | `VERIFIED_ROLE` / `UNVERIFIED_ROLE` | role names (or ids). Verifying gives the first and removes the second (default `Verified` / `Unverified`; empty `VERIFIED_ROLE` turns it off) |
 
 **Roles:** create a `Verified` role (and optionally `Unverified`) in your server, give the bot the **Manage Roles** permission,

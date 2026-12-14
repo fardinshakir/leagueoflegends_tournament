@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 load_dotenv(override=True)  # .env wins over any stale variable already in the OS environment
 sys.path.append(str(Path(__file__).parent.parent))  # so `database` is importable
 
+import riot  # noqa: E402
 from database.db import connect  # noqa: E402
 from riot import RiotError, fetch_icon, fetch_player, icon_url, lookup_icon, resolve_account  # noqa: E402
 from sync import Syncer, store_rows  # noqa: E402
@@ -186,6 +187,9 @@ async def on_ready():
         refresh_loop.start()
         syncer.enqueue_unfinished()                    # anyone whose history wasn't fully analysed before the last restart
         asyncio.create_task(syncer.run())
+        asyncio.create_task(profile_worker())
+        for r in db.execute("SELECT discord_id, puuid FROM players WHERE verified = 1 AND summoner_level IS NULL").fetchall():
+            profile_queue.put_nowait((r["discord_id"], r["puuid"], None))      # verified, but the bot stopped before pulling stats
     guild = bot.get_guild(int(os.environ["GUILD_ID"]))
     if guild:
         check_roles(guild)
@@ -254,7 +258,7 @@ def build_embed(p):
     tier = p["tier"] if p["tier"] not in ("GRANDMASTER", "CHALLENGER") else "MASTER+"  # bar color follows solo rank
     embed = discord.Embed(
         title=f"{p['game_name']}#{p['tag_line']}",
-        description=f"Level {p['summoner_level']}",
+        description=f"Level {p['summoner_level']}" if p["summoner_level"] is not None else "Stats are still loading",
         color=TIER_COLORS.get("MASTER+" if tier == "MASTER" else tier, 0x94A3B8),
     )
     if icon_url:
@@ -285,7 +289,7 @@ def build_embed(p):
         embed.add_field(name="CS / min", value=f"**{p['avg_cs_per_min']}**")
         embed.add_field(name="Vision / min", value=f"**{p['avg_vision_per_min']}**")
 
-    champs = json.loads(p["top_champions"])
+    champs = json.loads(p["top_champions"] or "[]")
     if champs:
         embed.add_field(name="Top champions", inline=False, value="\n".join(
             f"{i}. **{c['name']}** · Lv {c['level']} · {short(c['points'])} pts" for i, c in enumerate(champs, 1)))
@@ -314,7 +318,7 @@ async def register(ctx: discord.ApplicationContext, riot_id: discord.Option(str,
     reg = active_registration(ctx.author.id)
     if reg and reg["puuid"] == acct["puuid"]:             # running /register again for the same account: they may have set the icon by now
         if acct["icon_id"] == reg["icon"]:
-            return await advance(ctx, reg, acct["icon_id"])
+            return await advance(ctx, reg, acct["icon_id"], acct["platform"])
         mins = int((time.time() - reg["started_at"]) / 60)    # say plainly that this is the same, earlier challenge
         return await ctx.respond(embed=challenge_embed(
             "Verify your Riot account",
@@ -410,29 +414,9 @@ async def info(ctx: discord.ApplicationContext,
 
 
 async def save_and_post(ctx, riot_id=None, puuid=None, verified=False):
-    """The full stats pull: save the player and post their card. Returns True if it worked."""
+    """The full stats pull for /update: save the player and post their card."""
     try:
-        p = await fetch_player(riot_id, puuid)
-        p.pop("profile_icon_id")                                  # not a column
-        rows = p.pop("_rows", [])                                 # the games analysed instantly: stored so the sync doesn't fetch them again
-        now = datetime.now(timezone.utc).isoformat()
-        if verified:                                              # (/update leaves the verified flag alone)
-            p["verified"], p["verified_at"] = 1, now
-        p["discord_id"] = ctx.author.id
-        p["rank_updated"] = now
-        if verified:                                              # proven: it's theirs, so drop anyone else's unproven claim on it
-            db.execute("DELETE FROM players WHERE puuid = ? AND discord_id != ? AND verified = 0", (p["puuid"], ctx.author.id))
-        cols = ", ".join(p)
-        updates = ", ".join(f"{c} = excluded.{c}" for c in p if c != "discord_id")  # keeps created_at
-        db.execute(
-            f"INSERT INTO players ({cols}) VALUES ({', '.join('?' * len(p))}) "
-            f"ON CONFLICT(discord_id) DO UPDATE SET {updates}",
-            list(p.values()),
-        )
-        db.commit()
-        store_rows(db, p["puuid"], rows)
-        syncer.enqueue(p["puuid"])                                # the rest of their history, in the background
-        p["verified"] = db.execute("SELECT verified FROM players WHERE discord_id = ?", (ctx.author.id,)).fetchone()[0]   # for the card
+        p = save_player(ctx.author.id, await fetch_player(riot_id, puuid))
     except RiotError as e:
         await ctx.respond(str(e))
         return False
@@ -449,18 +433,88 @@ async def save_and_post(ctx, riot_id=None, puuid=None, verified=False):
     return True
 
 
-async def advance(ctx, reg, icon_now):
+def save_player(uid, p):
+    """Store a fetch_player() result and queue the rest of their history. Returns the row, ready for a card."""
+    p.pop("profile_icon_id")                                  # not a column
+    rows = p.pop("_rows", [])                                 # the games analysed instantly: stored so the sync doesn't fetch them again
+    p["discord_id"] = uid
+    p["rank_updated"] = datetime.now(timezone.utc).isoformat()
+    updates = ", ".join(f"{c} = excluded.{c}" for c in p if c != "discord_id")  # keeps created_at and verified
+    with db:
+        db.execute(f"INSERT INTO players ({', '.join(p)}) VALUES ({', '.join('?' * len(p))}) "
+                   f"ON CONFLICT(discord_id) DO UPDATE SET {updates}", list(p.values()))
+    store_rows(db, p["puuid"], rows)
+    syncer.enqueue(p["puuid"])
+    p["verified"] = db.execute("SELECT verified FROM players WHERE discord_id = ?", (uid,)).fetchone()[0]
+    return p
+
+
+def mark_verified(uid, reg, platform, icon_id):
+    """Save a proven account with no stats yet; profile_worker fills them in. summoner_level stays NULL until then."""
+    now = datetime.now(timezone.utc).isoformat()
+    with db:
+        db.execute("DELETE FROM players WHERE puuid = ? AND discord_id != ? AND verified = 0", (reg["puuid"], uid))
+        db.execute(
+            "INSERT INTO players (discord_id, puuid, game_name, tag_line, platform, icon_url, verified, verified_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT(discord_id) DO UPDATE SET puuid = excluded.puuid, "
+            "game_name = excluded.game_name, tag_line = excluded.tag_line, platform = excluded.platform, "
+            "icon_url = excluded.icon_url, verified = 1, verified_at = excluded.verified_at, summoner_level = NULL",
+            (uid, reg["puuid"], reg["game_name"], reg["tag_line"], platform, icon_url(icon_id), now))
+
+
+profile_queue = asyncio.Queue()          # (discord id, puuid, ctx to post the card to; None after a restart)
+
+
+async def profile_worker():
+    """Pulls rank and stats for newly verified players, one at a time. Commands always get the Riot key first."""
+    riot.PRIORITY.set(1)
+    while True:
+        uid, puuid, ctx = await profile_queue.get()
+
+        def waiting():
+            return db.execute("SELECT 1 FROM players WHERE discord_id = ? AND puuid = ? AND summoner_level IS NULL",
+                              (uid, puuid)).fetchone()
+        try:
+            if not waiting():                                  # unregistered, or /update got there first
+                continue
+            data = await fetch_player(puuid=puuid)
+            if not waiting():                                  # unregistered while we were fetching: don't bring them back
+                continue
+            p = save_player(uid, data)
+        except Exception as e:                                 # expired key, network...: keep them in line
+            log(f"[profile] couldn't pull stats ({e}); will retry")
+            profile_queue.put_nowait((uid, puuid, ctx))
+            await asyncio.sleep(60)
+            continue
+        log(f"[profile] {p['game_name']}#{p['tag_line']}: loaded, {profile_queue.qsize()} still waiting")
+        if ctx is not None:
+            try:
+                try:
+                    await ctx.followup.send(embed=build_embed(p))
+                except discord.HTTPException:                  # the interaction expires after 15 minutes
+                    await ctx.channel.send(ctx.author.mention, embed=build_embed(p))
+            except discord.HTTPException as e:
+                log(f"[profile] couldn't post the card ({e})")
+
+
+async def advance(ctx, reg, icon_now, platform):
     """A registration is waiting on its icon challenge: finish it if the icon matches, otherwise remind them."""
     log(f"[verify] {reg['game_name']}#{reg['tag_line']}: Riot reports icon {icon_now}, the challenge icon is {reg['icon']} -> "
           f"{'match' if icon_now == reg['icon'] else 'no match'}", flush=True)
     if icon_now != reg["icon"]:
         return await ctx.respond(embed=challenge_embed(
             "Not yet", f"Your profile icon isn't the challenge icon yet for **{reg['game_name']}#{reg['tag_line']}**.", reg["icon"], "/verify", current_icon=icon_now))
-    if await save_and_post(ctx, puuid=reg["puuid"], verified=True):    # proven: now pull the full stats, save, and show the profile
-        drop_registration(ctx.author.id)
-        if await grant_roles(ctx) == "failed":                         # the card is already up; only mention it, privately
-            await ctx.followup.send(ephemeral=True, content="You're verified, but I couldn't give you the Verified role. "
-                                    "Please tell a server admin: the bot needs the Manage Roles permission, with its role above the Verified role.")
+    try:
+        mark_verified(ctx.author.id, reg, platform, icon_now)          # proven: save it now, stats follow
+    except sqlite3.IntegrityError:
+        return await ctx.respond("That Riot account is already registered by another Discord user.")
+    drop_registration(ctx.author.id)
+    role_failed = await grant_roles(ctx) == "failed"
+    await ctx.respond(f"Verified **{reg['game_name']}#{reg['tag_line']}**. Your rank and stats are loading; "
+                      "your profile card will be posted here when they're ready."
+                      + ("\nI couldn't give you the Verified role. Please tell a server admin: the bot needs the Manage Roles "
+                         "permission, with its role above the Verified role." if role_failed else ""))
+    profile_queue.put_nowait((ctx.author.id, reg["puuid"], ctx))
 
 
 @bot.slash_command(description="Finish registering: check that your profile icon matches the challenge")
@@ -487,13 +541,13 @@ async def verify(ctx: discord.ApplicationContext):
             "Verify your Riot account", f"Your registration for **{row['game_name']}#{row['tag_line']}** wasn't finished. Here's a fresh icon to set:",
             reg["icon"], "/verify"))
     try:
-        _, icon_now = await lookup_icon(reg["puuid"])
+        platform, icon_now = await lookup_icon(reg["puuid"])
     except RiotError as e:
         return await ctx.respond(str(e))
     except Exception:
         traceback.print_exc()
         return await ctx.respond("Something went wrong talking to Riot. Try again in a minute.")
-    await advance(ctx, reg, icon_now)
+    await advance(ctx, reg, icon_now, platform)
 
 
 @bot.slash_command(description="Accounts that were registered but never verified (server managers only)")
@@ -566,13 +620,15 @@ async def team_create(ctx: discord.ApplicationContext, name: discord.Option(str,
     if not 2 <= len(name) <= 32:
         return await ctx.respond("Team names must be 2 to 32 characters.")
 
-    members, missing, unverified = [], [], []
+    members, missing, unverified, loading = [], [], [], []
     for user in (player1, player2, player3, player4, player5):
         row = db.execute("SELECT * FROM players WHERE discord_id = ?", (user.id,)).fetchone()
         if row is None:
             missing.append(user.mention)
         elif not row["verified"]:
             unverified.append(user.mention)
+        elif row["summoner_level"] is None:              # lanes come from their stats, so wait for those
+            loading.append(user.mention)
         else:
             members.append(dict(row))
     if missing:
@@ -581,6 +637,8 @@ async def team_create(ctx: discord.ApplicationContext, name: discord.Option(str,
     if unverified:
         return await ctx.respond(f"These users haven't finished verifying: {', '.join(unverified)}.\n"
                                  "They need to run `/verify` first, then try again.")
+    if loading:
+        return await ctx.respond(f"Still loading stats for {', '.join(loading)}. Try again in a few minutes.")
     ids = [m["discord_id"] for m in members]
     if len(set(ids)) < 5:
         return await ctx.respond("A player is listed more than once. A team needs 5 different players.")

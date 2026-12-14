@@ -64,6 +64,7 @@ class Syncer:
 
     async def run(self):
         """The worker loop: one player at a time, so the pacing is shared."""
+        riot.PRIORITY.set(2)                                   # history is the least urgent use of the Riot key
         while True:
             puuid = await self.queue.get()
             try:
@@ -93,9 +94,9 @@ class Syncer:
         await self.sleep(self.delay)
 
     async def sync_one(self, puuid):
-        row = self.db.execute("SELECT platform, game_name, tag_line FROM players WHERE puuid = ? AND verified = 1", (puuid,)).fetchone()
+        row = self.db.execute("SELECT platform, game_name, tag_line FROM players WHERE puuid = ? AND verified = 1 AND summoner_level IS NOT NULL", (puuid,)).fetchone()
         if not row or not row["platform"]:
-            return                                                     # gone, or not verified (we never pull stats for those)
+            return                                                     # gone, not verified, or profile not pulled yet
         reg = f"https://{riot.CLUSTER[row['platform']]}.api.riotgames.com"
         who = f"{row['game_name']}#{row['tag_line']}"
         async with aiohttp.ClientSession() as s:

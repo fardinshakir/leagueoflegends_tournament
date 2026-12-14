@@ -1,7 +1,9 @@
 import asyncio
 import json
 import os
-from collections import Counter
+import time
+from collections import Counter, deque
+from contextvars import ContextVar
 from urllib.parse import quote
 
 import aiohttp
@@ -97,20 +99,76 @@ def summarize_matches(puuid, matches):
     return aggregate([r for r in (extract_row(puuid, m) for m in matches) if r])
 
 
+# ---- one shared queue for every Riot call, so a rush of sign-ups waits its turn instead of failing ----
+# Lower number goes first. A task sets PRIORITY once and every call it makes inherits it.
+PRIORITY = ContextVar("riot_priority", default=0)          # 0 commands, 1 profile pulls after /verify, 2 history sync
+MAX_WAIT = 600       # seconds a command waits before giving up (Discord drops the reply after 15 minutes)
+# "calls/seconds" pairs. The default is a development or personal key; a production key is "500/10,30000/600".
+LIMITS = os.getenv("RIOT_LIMITS", "20/1,100/120")
+
+
+class Limiter:
+    def __init__(self, limits, clock=time.monotonic, sleep=asyncio.sleep):
+        self.limits = [tuple(int(x) for x in pair.split("/")) for pair in limits.split(",")]
+        self.clock, self.sleep = clock, sleep
+        self.calls, self.blocked_until = deque(), 0.0
+        self.waiting, self.locks = [0, 0, 0], [asyncio.Lock() for _ in range(3)]      # a lock hands out turns in arrival order
+
+    def _delay(self):
+        """Seconds until another call is allowed."""
+        now = self.clock()
+        longest = max(window for _, window in self.limits)
+        while self.calls and self.calls[0] <= now - longest:
+            self.calls.popleft()
+        delay = self.blocked_until - now
+        for n, window in self.limits:
+            if len(self.calls) >= n:                       # the n-th most recent call has to leave the window first
+                delay = max(delay, self.calls[-n] + window - now)
+        return delay
+
+    def block(self, seconds):
+        """Riot said 429: nobody calls for this long."""
+        self.blocked_until = max(self.blocked_until, self.clock() + seconds)
+
+    async def acquire(self, level=0):
+        start = self.clock()
+        self.waiting[level] += 1
+        try:
+            async with self.locks[level]:
+                while True:
+                    delay = self._delay()
+                    if level == 0 and self.clock() - start + max(delay, 0) > MAX_WAIT:
+                        raise RiotError("Lots of people are using the bot right now. Try again in a few minutes.")
+                    if delay <= 0 and not any(self.waiting[:level]):
+                        return self.calls.append(self.clock())
+                    await self.sleep(max(delay, 0.05))
+        finally:
+            self.waiting[level] -= 1
+
+
+LIMITER = Limiter(LIMITS)
+
+
 async def _get(s, url, optional=False):
-    async with s.get(url, headers={"X-Riot-Token": os.environ["RIOT_API_KEY"]}) as r:
-        if r.status == 200:
-            return await r.json()
-        if r.status == 404 and optional:
-            return None
-        if r.status == 429:
-            err = RiotError("Riot rate limit hit, try again in a minute.")
-            err.retry_after = int(r.headers.get("Retry-After", 10))      # only rate-limit errors have this: callers that can wait, do
-            raise err
-        if r.status in (401, 403):
-            print(f"Riot {r.status} on {url.split('.api.riotgames.com')[1].split('?')[0]}")  # path only, never the key
-            raise RiotError("Riot API key invalid or expired.")
-        raise RiotError(f"Riot API error {r.status}.")
+    for attempt in range(4):
+        await LIMITER.acquire(PRIORITY.get())
+        async with s.get(url, headers={"X-Riot-Token": os.environ["RIOT_API_KEY"]}) as r:
+            if r.status == 200:
+                return await r.json()
+            if r.status == 404 and optional:
+                return None
+            if r.status == 429:
+                wait = int(r.headers.get("Retry-After", 10))
+                LIMITER.block(wait + 1)                                  # everyone holds off, then this call tries again
+                if attempt < 3:
+                    continue
+                err = RiotError("Riot rate limit hit, try again in a minute.")
+                err.retry_after = wait      # only rate-limit errors have this: callers that can wait, do
+                raise err
+            if r.status in (401, 403):
+                print(f"Riot {r.status} on {url.split('.api.riotgames.com')[1].split('?')[0]}")  # path only, never the key
+                raise RiotError("Riot API key invalid or expired.")
+            raise RiotError(f"Riot API error {r.status}.")
 
 
 async def _champ_names(s):
