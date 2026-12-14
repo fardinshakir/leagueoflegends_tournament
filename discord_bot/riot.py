@@ -55,36 +55,46 @@ def label(s):
     return f"{TIERS[t]} {['IV', 'III', 'II', 'I'][s % 400 // 100]}"
 
 
-def summarize_matches(puuid, matches):
-    """Aggregate this player's stats across match-v5 payloads (remakes skipped)."""
-    rows = []
-    for m in matches:
-        info = m["info"]
-        p = next((x for x in info["participants"] if x["puuid"] == puuid), None)
-        if p and info["gameDuration"] >= 300:
-            rows.append((p, info["gameDuration"] / 60))
+def extract_row(puuid, match):
+    """This player's line from a match-v5 payload (None if they aren't in it). These rows are what gets stored and aggregated."""
+    info = match["info"]
+    p = next((x for x in info["participants"] if x["puuid"] == puuid), None)
+    if not p:
+        return None
+    seconds = int(info["gameDuration"])
+    if seconds > 20000:                                       # games from before patch 11.20 report milliseconds
+        seconds //= 1000
+    return {"match_id": match.get("metadata", {}).get("matchId", ""), "queue": info.get("queueId", 0), "win": int(bool(p["win"])),
+            "kills": p["kills"], "deaths": p["deaths"], "assists": p["assists"],
+            "cs": p["totalMinionsKilled"] + p["neutralMinionsKilled"], "vision": p["visionScore"],
+            "duration": seconds, "role": p.get("teamPosition") or "", "champion": p.get("championName") or ""}
+
+
+def aggregate(rows):
+    """The stats over a list of game rows (remakes under 5 minutes skipped): the same keys the players table has."""
+    rows = [r for r in rows if r["duration"] >= 300]
     if not rows:
         return dict(recent_games=0, recent_win_rate=None, avg_kda=None, avg_kills=None, avg_deaths=None,
                     avg_assists=None, avg_cs_per_min=None, avg_vision_per_min=None, main_role=None, secondary_role=None)
-    mins = sum(t for _, t in rows)
-    k = sum(p["kills"] for p, _ in rows)
-    d = sum(p["deaths"] for p, _ in rows)
-    a = sum(p["assists"] for p, _ in rows)
-    cs = sum(p["totalMinionsKilled"] + p["neutralMinionsKilled"] for p, _ in rows)
-    top = Counter(p["teamPosition"] for p, _ in rows if p["teamPosition"]).most_common(2)
+    n, mins = len(rows), sum(r["duration"] for r in rows) / 60
+    k, d, a = (sum(r[x] for r in rows) for x in ("kills", "deaths", "assists"))
+    top = Counter(r["role"] for r in rows if r["role"]).most_common(2)
     return dict(
-        recent_games=len(rows),
-        recent_win_rate=sum(p["win"] for p, _ in rows) / len(rows),
+        recent_games=n,                                       # (the column keeps its old name: it is now "games counted")
+        recent_win_rate=sum(r["win"] for r in rows) / n,
         avg_kda=round((k + a) / max(d, 1), 2),
-        avg_kills=round(k / len(rows), 1),
-        avg_deaths=round(d / len(rows), 1),
-        avg_assists=round(a / len(rows), 1),
-        avg_cs_per_min=round(cs / mins, 2),
-        avg_vision_per_min=round(sum(p["visionScore"] for p, _ in rows) / mins, 2),
+        avg_kills=round(k / n, 1), avg_deaths=round(d / n, 1), avg_assists=round(a / n, 1),
+        avg_cs_per_min=round(sum(r["cs"] for r in rows) / mins, 2),
+        avg_vision_per_min=round(sum(r["vision"] for r in rows) / mins, 2),
         main_role=top[0][0] if top else None,
-        # ponytail: needs 2+ games so a single off-role game isn't called a secondary role
-        secondary_role=top[1][0] if len(top) > 1 and top[1][1] >= 2 else None,
+        # ponytail: a secondary role needs 2+ games and 10% of the games, so a stray off-role game isn't called one
+        secondary_role=top[1][0] if len(top) > 1 and top[1][1] >= max(2, n * 0.10) else None,
     )
+
+
+def summarize_matches(puuid, matches):
+    """Stats across raw match-v5 payloads."""
+    return aggregate([r for r in (extract_row(puuid, m) for m in matches) if r])
 
 
 async def _get(s, url, optional=False):
@@ -94,7 +104,9 @@ async def _get(s, url, optional=False):
         if r.status == 404 and optional:
             return None
         if r.status == 429:
-            raise RiotError("Riot rate limit hit, try again in a minute.")
+            err = RiotError("Riot rate limit hit, try again in a minute.")
+            err.retry_after = int(r.headers.get("Retry-After", 10))      # only rate-limit errors have this: callers that can wait, do
+            raise err
         if r.status in (401, 403):
             print(f"Riot {r.status} on {url.split('.api.riotgames.com')[1].split('?')[0]}")  # path only, never the key
             raise RiotError("Riot API key invalid or expired.")
@@ -173,6 +185,52 @@ async def fetch_icon(puuid: str):
     return platform, icon_url(icon_id)
 
 
+# Where a player's recent-game stats (KDA, CS, vision, role) come from: the first of these queues they have actually played.
+# Ranked solo, then ranked flex, then normals (Draft Pick, Blind Pick, Quickplay, Swiftplay). Match-v5 queue ids.
+MATCH_QUEUES = [("solo", [420]), ("flex", [440]), ("normal", [400, 430, 490, 480])]
+
+
+def choose_rank(entries):
+    """The rank to show: Solo/Duo if they have one, otherwise Flex, otherwise none.
+    Returns (queue, (tier, division, lp, wins, losses)) where queue is "solo", "flex" or None."""
+    solo = _queue(entries, "RANKED_SOLO_5x5")
+    if solo[0]:
+        return "solo", solo
+    flex = _queue(entries, "RANKED_FLEX_SR")
+    if flex[0]:
+        return "flex", flex
+    return None, (None, None, None, 0, 0)
+
+
+def newest_first(ids, limit):
+    """Merge match ids from several queues, newest first (the number after the underscore only ever grows)."""
+    return sorted(set(ids), key=lambda m: int(m.rsplit("_", 1)[1]), reverse=True)[:limit]
+
+
+MAX_GAMES = int(os.getenv("RIOT_MAX_GAMES", "2000"))        # safety cap on how much history one player can cost
+
+
+async def history_ids(s, reg, puuid, pace=None):
+    """(ids newest first, queue name): ALL the player's games in the first queue of MATCH_QUEUES that they have played, up to MAX_GAMES.
+    Riot returns 100 ids per call, so a long history is a handful of calls. `pace` is awaited before each call (the background sync throttles with it)."""
+    for name, queues in MATCH_QUEUES:
+        ids = []
+        for q in queues:
+            start = 0
+            while len(ids) < MAX_GAMES:
+                if pace:
+                    await pace()
+                page = await _get(s, f"{reg}/lol/match/v5/matches/by-puuid/{puuid}/ids?queue={q}&start={start}&count=100")
+                ids += page
+                if len(page) < 100:
+                    break
+                start += 100
+        ids = newest_first(ids, MAX_GAMES)
+        if ids:
+            return ids, name
+    return [], None
+
+
 async def fetch_player(riot_id: str | None = None, puuid: str | None = None) -> dict:
     """Pass 'Name#TAG' (register) or a stored puuid (update: survives Riot ID renames).
     Returns a dict matching the players table columns."""
@@ -196,22 +254,28 @@ async def fetch_player(riot_id: str | None = None, puuid: str | None = None) -> 
         reg = f"https://{CLUSTER[platform]}.api.riotgames.com"
         plat = f"https://{platform}.api.riotgames.com"
 
-        summoner, entries, mastery_total, top, ids, names = await asyncio.gather(
+        summoner, entries, mastery_total, top, names = await asyncio.gather(
             _get(s, f"{plat}/lol/summoner/v4/summoners/by-puuid/{puuid}"),
             _get(s, f"{plat}/lol/league/v4/entries/by-puuid/{puuid}"),
             _get(s, f"{plat}/lol/champion-mastery/v4/scores/by-puuid/{puuid}"),
             _get(s, f"{plat}/lol/champion-mastery/v4/champion-masteries/by-puuid/{puuid}/top?count=3"),
-            _get(s, f"{reg}/lol/match/v5/matches/by-puuid/{puuid}/ids?queue=420&count={MATCH_COUNT}"),
             _champ_names(s),
         )
+        ids, stats_queue = await history_ids(s, reg, puuid)
+        first = ids[:MATCH_COUNT]                                       # only the newest few are fetched now, so the profile appears at once
         matches = []
-        for n in range(0, len(ids), 10):  # chunks of 10 to stay under the 20 calls/sec limit
+        for n in range(0, len(first), 10):  # chunks of 10 to stay under the 20 calls/sec limit
             if n:
                 await asyncio.sleep(1)
-            matches += await asyncio.gather(*(_get(s, f"{reg}/lol/match/v5/matches/{i}") for i in ids[n:n + 10]))
+            matches += await asyncio.gather(*(_get(s, f"{reg}/lol/match/v5/matches/{i}") for i in first[n:n + 10]))
 
-    tier, div, lp, w, l = _queue(entries, "RANKED_SOLO_5x5")
+    rank_queue, (tier, div, lp, w, l) = choose_rank(entries)            # Solo/Duo, else Flex, else unranked
     ftier, fdiv, flp, fw, fl = _queue(entries, "RANKED_FLEX_SR")
+    rows = [r for r in (extract_row(puuid, m) for m in matches) if r]
+    stats = aggregate(rows)
+    if rank_queue is None and stats["recent_games"]:                    # no rank anywhere: the record shown is that of the games analysed
+        w = round(stats["recent_win_rate"] * stats["recent_games"])
+        l = stats["recent_games"] - w
     sc = score(tier, div, lp, w, l)
     return {
         "puuid": puuid,
@@ -223,6 +287,11 @@ async def fetch_player(riot_id: str | None = None, puuid: str | None = None) -> 
         "profile_icon_id": summoner["profileIconId"],  # not a DB column: the bot pops it (used for the verification challenge)
         "tier": tier, "division": div, "lp": lp, "wins": w, "losses": l,
         "win_rate": w / (w + l) if w + l else None,
+        "rank_queue": rank_queue,                                       # which queue "tier" came from: "solo", "flex" or None
+        "stats_queue": stats_queue if stats["recent_games"] else None,  # which queue the game stats come from: "solo", "flex" or "normal"
+        "stats_total": len(ids),                                        # how many games that queue has in total (the sync works through them)
+        "stats_synced": len(rows),                                      # how many have been analysed so far
+        "_rows": rows,                                                  # not a column: the bot stores these so the sync never refetches them
         "flex_tier": ftier, "flex_division": fdiv, "flex_lp": flp, "flex_wins": fw, "flex_losses": fl,
         "mastery_score": mastery_total,
         "top_champions": json.dumps([
@@ -230,7 +299,7 @@ async def fetch_player(riot_id: str | None = None, puuid: str | None = None) -> 
              "level": c["championLevel"], "points": c["championPoints"]}
             for c in top
         ]),
-        **summarize_matches(puuid, matches),
+        **stats,
         "assigned_score": sc,
         "assigned_tier": label(sc),
     }
@@ -259,6 +328,11 @@ if __name__ == "__main__":
     r = summarize_matches("me", games_as("MIDDLE", "MIDDLE", "MIDDLE", "BOTTOM", "BOTTOM", "TOP"))
     assert (r["main_role"], r["secondary_role"]) == ("MIDDLE", "BOTTOM")      # TOP (1 game) is noise
     assert summarize_matches("me", games_as("MIDDLE", "MIDDLE", "TOP"))["secondary_role"] is None
+    E = lambda q, t, r="II", lp=10, w=5, l=5: {"queueType": q, "tier": t, "rank": r, "leaguePoints": lp, "wins": w, "losses": l}
+    assert choose_rank([E("RANKED_SOLO_5x5", "GOLD"), E("RANKED_FLEX_SR", "SILVER")]) == ("solo", ("GOLD", "II", 10, 5, 5))      # solo wins
+    assert choose_rank([E("RANKED_FLEX_SR", "SILVER", "I", 33, 7, 2)]) == ("flex", ("SILVER", "I", 33, 7, 2))                 # no solo: flex
+    assert choose_rank([]) == (None, (None, None, None, 0, 0)) and choose_rank([E("TFT", "GOLD")])[0] is None                    # nothing: unranked
+    assert newest_first(["NA1_9", "NA1_100", "NA1_20", "NA1_100"], 3) == ["NA1_100", "NA1_20", "NA1_9"]                          # numeric, not alphabetical
     assert icon_url(5) is None                                           # no Data Dragon version loaded yet
     globals()["_version"] = "16.1.1"; assert icon_url(5) == "https://ddragon.leagueoflegends.com/cdn/16.1.1/img/profileicon/5.png"
     assert to_platform("NA1") == "na1" and to_platform("na") == "na1" and to_platform("KR") == "kr"

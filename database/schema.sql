@@ -18,6 +18,11 @@ CREATE TABLE IF NOT EXISTS players (
     win_rate       REAL,     -- 0..1, NULL if no games
 
     -- ranked flex
+    rank_queue     TEXT,     -- which queue tier/division/lp/wins/losses come from: 'solo', 'flex' (no solo rank), NULL (unranked)
+    stats_queue    TEXT,     -- which queue the game stats (KDA, CS, vision, roles) come from: 'solo', 'flex' or 'normal'
+    stats_total    INTEGER,  -- games that queue has in the player's history
+    stats_synced   INTEGER,  -- how many of them have been analysed so far (the background sync works this up to stats_total)
+
     flex_tier      TEXT,
     flex_division  TEXT,
     flex_lp        INTEGER,
@@ -104,4 +109,22 @@ CREATE TABLE IF NOT EXISTS pending_registrations (
     icon       INTEGER NOT NULL,     -- the profile icon they must set
     started_at REAL NOT NULL,        -- unix time
     expires_at REAL NOT NULL
+);
+
+-- One row per game a player has been analysed on: what the background sync has done, so it can resume after a restart and only
+-- ever fetch games it hasn't seen. The stats on the players table are aggregated from these rows. Never served by the website.
+CREATE TABLE IF NOT EXISTS match_stats (
+    puuid    TEXT    NOT NULL,
+    match_id TEXT    NOT NULL,
+    queue    INTEGER NOT NULL,
+    win      INTEGER NOT NULL,
+    kills    INTEGER NOT NULL,
+    deaths   INTEGER NOT NULL,
+    assists  INTEGER NOT NULL,
+    cs       INTEGER NOT NULL,
+    vision   INTEGER NOT NULL,
+    duration INTEGER NOT NULL,       -- seconds
+    role     TEXT,
+    champion TEXT,
+    PRIMARY KEY (puuid, match_id)
 );

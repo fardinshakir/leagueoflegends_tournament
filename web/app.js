@@ -12,11 +12,21 @@ const TIERS = ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMO
 const TIER_COLOR = { iron: "#8a8f98", bronze: "#c0733f", silver: "#8e9bab", gold: "#d4a017", platinum: "#1fa7a0", emerald: "#1faa59",
   diamond: "#4f7df3", master: "#a855f7", grandmaster: "#ef4444", challenger: "#f5b83d", unranked: "#94a3b8" };
 const DIV = { IV: 0, III: 1, II: 2, I: 3 };
-const title = s => s[0] + s.slice(1).toLowerCase();
+const title = s => s[0].toUpperCase() + s.slice(1).toLowerCase();
 const riotId = p => `${p.game_name}#${p.tag_line}`;
 const pct = v => v == null ? "–" : Math.round(v * 100) + "%";
 const num = (v, d = 1) => v == null ? "–" : Number(v).toFixed(d);
 const games = p => p.wins + p.losses;
+const QUEUE = { solo: "ranked solo", flex: "ranked flex", normal: "normal" };
+const QUEUE_SHORT = { solo: "Solo", flex: "Flex", normal: "Normals" };
+const rankQueue = p => p.rank_queue || (p.tier ? "solo" : null);     // which queue the rank came from; older rows have none: that rank was Solo/Duo
+// What the KDA / CS / vision / role numbers are based on. The background sync analyses a long history over time, so say how far it is.
+function statsBasis(p) {
+  const q = QUEUE[p.stats_queue || "solo"], n = p.recent_games;
+  if (p.stats_total == null) return `last ${n} ${q} games`;           // saved before whole-history stats existed
+  if (p.stats_synced != null && p.stats_synced < p.stats_total) return `${p.stats_synced} of ${p.stats_total} ${q} games analysed so far, still syncing`;
+  return `all ${n} ${q} games`;
+}
 function ago(iso) {
   const m = Math.round((Date.now() - new Date(iso)) / 60000);
   return m < 1 ? "just now" : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`;
@@ -59,7 +69,6 @@ function avatar(p) {
   const ok = p.icon_url && p.icon_url.startsWith("https://ddragon.leagueoflegends.com/");
   const a = ok ? img(p.icon_url, "avatar") : el("span", "avatar", p.game_name[0].toUpperCase());
   if (ok) a.loading = "lazy";
-  a.style.setProperty("--tier", TIER_COLOR[tierKey(p.tier)]);
   return a;
 }
 
@@ -125,23 +134,57 @@ const SORTS = [
   { value: "name", label: "Name", val: p => p.game_name.toLowerCase(), dir: 1 },
   { value: "role", label: "Role", val: p => p.main_role, dir: 1 },
 ];
+const PAGE = 50;                                   // rows drawn at a time: the table stays fast with a few thousand players
+const TIER_FILTERS = ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER", "UNRANKED"];
 
-let players = [], sortDir = -1, selected = -1;
-const roleDD = dropdown($("#role"), [{ value: "", label: "All roles" },
-  ...Object.entries(ROLES).map(([k, v]) => ({ value: k, label: v, icon: roleIcon(k) }))], { onChange: render });
+let players = [], sortDir = -1, selected = -1, shown = PAGE, roleVal = "";
+const sortDef = () => SORTS.find(s => s.value === sortDD.value);
+
+// Role filter: one tap per role, tap again to clear.
+const roleSeg = $("#roleseg");
+function roleSet(v) {
+  roleVal = v;
+  [...roleSeg.children].forEach(b => { const on = b.dataset.v === v; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); });
+}
+for (const [v, label] of [["", "All"], ...Object.entries(ROLES)]) {
+  const b = el("button"); b.dataset.v = v; b.title = v ? label : "All roles";
+  if (v) { const i = img(roleIcon(v)); i.alt = label; b.append(i); } else b.textContent = label;
+  b.onclick = () => { roleSet(roleVal === v ? "" : v); changed(); };
+  roleSeg.append(b);
+}
 const tierDD = dropdown($("#tier"), [{ value: "", label: "All ranks" },
-  ...["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER", "UNRANKED"].map(t =>
-    ({ value: t, label: t === "MASTER" ? "Master+" : title(t), icon: rankIcon(t) }))], { onChange: render });
+  ...TIER_FILTERS.map(t => ({ value: t, label: t === "MASTER" ? "Master+" : title(t), icon: rankIcon(t) }))], { onChange: () => changed() });
 const sortDD = dropdown($("#sortdd"), SORTS.map(s => ({ value: s.value, label: s.label })),
-  { prefix: "Sort: ", onChange: () => { sortDir = SORTS.find(s => s.value === sortDD.value).dir; render(); } });
+  { prefix: "Sort: ", onChange: () => { sortDir = sortDef().dir; changed(); } });
+roleSet("");
 document.addEventListener("click", closeMenus);
 
+// Filters live in the address (#players?role=TOP&tier=GOLD&q=...) so a view can be bookmarked or shared.
+function stateToHash() {
+  const p = new URLSearchParams(), q = $("#q").value.trim();
+  if (q) p.set("q", q);
+  if (roleVal) p.set("role", roleVal);
+  if (tierDD.value) p.set("tier", tierDD.value);
+  if (sortDD.value !== "rank") p.set("sort", sortDD.value);
+  if (sortDir !== sortDef().dir) p.set("dir", sortDir > 0 ? "asc" : "desc");
+  const s = p.toString(); syncHash("#players" + (s ? "?" + s : ""));
+}
+function stateFromHash() {
+  const p = new URLSearchParams(location.hash.split("?")[1] || "");
+  $("#q").value = p.get("q") || "";
+  roleSet(ROLES[p.get("role")] ? p.get("role") : "");
+  tierDD.set(TIER_FILTERS.includes(p.get("tier")) ? p.get("tier") : "");
+  sortDD.set(SORTS.some(s => s.value === p.get("sort")) ? p.get("sort") : "rank");
+  sortDir = p.get("dir") === "asc" ? 1 : p.get("dir") === "desc" ? -1 : sortDef().dir;
+  shown = PAGE;
+}
+function changed() { shown = PAGE; stateToHash(); render(); }
+
 const haystack = p => [riotId(p), ROLES[p.main_role], ROLES[p.secondary_role], p.tier, ...p.top_champions.map(c => c.name)].filter(Boolean).join(" ").toLowerCase();
-const filtering = () => !!($("#q").value.trim() || roleDD.value || tierDD.value);
+const filtering = () => !!($("#q").value.trim() || roleVal || tierDD.value);
 
 function visible() {
-  const q = $("#q").value.trim().toLowerCase(), role = roleDD.value, tier = tierDD.value;
-  const s = SORTS.find(x => x.value === sortDD.value);
+  const q = $("#q").value.trim().toLowerCase(), role = roleVal, tier = tierDD.value, s = sortDef();
   return players
     .filter(p => (!role || p.main_role === role || p.secondary_role === role) && (!tier || tierGroup(p.tier) === tier))
     .filter(p => !q || haystack(p).includes(q))
@@ -152,88 +195,83 @@ function visible() {
     });
 }
 
-/* ---------- summary tiles ---------- */
-function renderSummary() {
-  const played = players.filter(p => games(p) > 0), roles = {};
-  players.forEach(p => p.main_role && (roles[p.main_role] = (roles[p.main_role] || 0) + 1));
-  const top = Object.entries(roles).sort((a, b) => b[1] - a[1])[0];
-  const avg = played.length ? played.reduce((s, p) => s + p.win_rate, 0) / played.length : null;
-  const tiles = $("#tiles"); tiles.replaceChildren();
-  const tile = (k, v, icon, tip) => {
-    const t = el("div", "panel tile"), val = el("div", "v"); if (tip) t.title = tip;
-    if (icon) val.append(img(icon));
-    val.append(el("span", "", v)); t.append(el("div", "k", k), val); tiles.append(t);
-  };
-  tile("Players", String(players.length));
-  tile("Ranked", String(players.filter(p => p.tier).length));
-  tile("Verified", `${players.filter(p => p.verified).length} of ${players.length}`);
-  tile("Average win rate", pct(avg));
-  tile("Most common role", top ? "" : "–", top ? roleIcon(top[0]) : null, top ? ROLES[top[0]] : "");
-}
+/* ---------- players table ---------- */
+const COLS = [
+  { label: "#", cls: "pos r" },
+  { label: "Player", key: "name" },
+  { label: "Rank", key: "rank" },
+  { label: "Win rate", key: "wr" },
+  { label: "KDA", key: "kda", cls: "r" },
+  { label: "CS/min", key: "cs", cls: "r hide-md" },
+  { label: "Vis/min", key: "vis", cls: "r hide-md" },
+  { label: "Roles", key: "role" },
+  { label: "Champions", cls: "hide-md" },
+  { label: "" },
+];
 
-/* ---------- table ---------- */
-const COLS = [["Player", "name"], ["Rank", "rank"], ["Win rate", "wr"], ["KDA", "kda"], ["CS/min", "cs", 1], ["Vision/min", "vis", 1], ["Roles", "role"]];
+function playerRow(p, i) {
+  const tr = el("tr"); tr.tabIndex = 0;
+  const cell = (cls, ...n) => { const td = el("td", cls); td.append(...n); return td; };
+  const nm = el("div", "name", p.game_name); nm.append(el("span", "tag", "#" + p.tag_line));
+  if (p.verified) nm.append(vbadge());
+  const av = avatar(p), who = el("div", "who"), col = el("div");
+  col.append(nm, el("div", "lvl", `Level ${p.summoner_level ?? "–"}`)); who.append(av, col);
+
+  const rk = el("div", "rk"), rcol = el("div");
+  rcol.append(el("div", "t" + (p.tier ? "" : " muted"), rankText(p.tier, p.division, p.lp)));
+  rk.append(img(rankIcon(p.tier)), rcol);
+
+  const wr = el("div", "wr");
+  if (games(p)) {
+    const bar = el("div", "mini"), fill = el("div"); fill.style.width = pct(p.win_rate); bar.append(fill);
+    const rq = rankQueue(p) || (games(p) ? p.stats_queue : null), rec = el("span", "sub2", `${rq && rq !== "solo" ? `${QUEUE_SHORT[rq]} · ` : ""}${p.wins}W ${p.losses}L`);
+    wr.append(el("span", "v", pct(p.win_rate)), bar, rec); wr.title = `${games(p)} ${QUEUE[rq || "solo"]} games`;
+  } else wr.append(el("span", "muted", "–"));
+
+  const ro = el("div", "ro");
+  ro.append(p.main_role ? roleImg(p.main_role) : el("span", "muted", "–"));
+  if (p.secondary_role) { const s = el("span", "ro2"); s.append(roleImg(p.secondary_role)); ro.append(s); }
+
+  const kc = el("div"); kc.append(el("div", "", num(p.avg_kda)));
+  if (p.avg_kills != null) kc.append(el("div", "lvl", kdaText(p)));
+  tr.append(cell("pos", String(i + 1)), cell("", who), cell("", rk), cell("", wr), cell("r", kc),
+    el("td", "r hide-md", num(p.avg_cs_per_min)), el("td", "r hide-md", num(p.avg_vision_per_min)), cell("", ro),
+    cell("hide-md", champStrip(p)), cell("", opggLink(p, "")));
+  if (p.rank_updated) tr.title = `Stats updated ${ago(p.rank_updated)}`;
+  tr.onclick = () => openDrawer(p);
+  tr.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDrawer(p); } };
+  return tr;
+}
 
 function table(list) {
   const t = el("table"), head = el("tr");
-  for (const [label, key, small] of COLS) {
-    const on = key === sortDD.value;
-    const th = el("th", (on ? "on " : "") + (small ? "hide-sm" : ""), label + (on ? (sortDir < 0 ? " ↓" : " ↑") : ""));
-    th.onclick = () => { sortDir = on ? -sortDir : SORTS.find(s => s.value === key).dir; sortDD.set(key); render(); };
-    th.tabIndex = 0; th.setAttribute("aria-sort", on ? (sortDir < 0 ? "descending" : "ascending") : "none");
-    th.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); th.onclick(); } };
+  for (const c of COLS) {
+    const on = c.key && c.key === sortDD.value, th = el("th", [c.cls, c.key ? "sortable" : "", on ? "on" : ""].filter(Boolean).join(" "), c.label);
+    if (c.key) {
+      if (on) th.append(el("span", "arr", sortDir < 0 ? "↓" : "↑"));
+      th.onclick = () => { sortDir = on ? -sortDir : SORTS.find(s => s.value === c.key).dir; sortDD.set(c.key); changed(); };
+      th.tabIndex = 0; th.setAttribute("aria-sort", on ? (sortDir < 0 ? "descending" : "ascending") : "none");
+      th.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); th.onclick(); } };
+    }
     head.append(th);
   }
-  head.append(el("th"));   // OP.GG column
   const thead = el("thead"), body = el("tbody"); thead.append(head);
-  const cell = (cls, ...n) => { const td = el("td", cls); td.append(...n); return td; };
-
-  for (const p of list) {
-    const tr = el("tr"); tr.tabIndex = 0;
-    const nm = el("div", "name", p.game_name); nm.append(el("span", "tag", "#" + p.tag_line));
-    if (p.verified) nm.append(vbadge());
-    const who = el("div", "who"), wcol = el("div"), av = avatar(p), lvl = `Level ${p.summoner_level ?? "–"}`;
-    av.title = lvl;
-    wcol.append(nm, p.top_champions.length ? champStrip(p) : el("div", "lvl", lvl));
-    who.append(av, wcol);
-
-    const rk = el("div", "rk"), rcol = el("div"); rcol.append(el("div", p.tier ? "" : "muted", rankText(p.tier, p.division, p.lp)));
-    if (games(p)) rcol.append(el("div", "sub", `${p.wins}W ${p.losses}L`));
-    rk.append(img(rankIcon(p.tier)), rcol);
-
-    const wr = el("div", "wr");
-    if (games(p)) {
-      const bar = el("div", "mini"), fill = el("div"); fill.style.width = pct(p.win_rate);
-      bar.style.setProperty("--tier", TIER_COLOR[tierKey(p.tier)]); bar.append(fill);
-      wr.append(bar, el("span", "", pct(p.win_rate))); wr.title = `${games(p)} ranked solo games`;
-    } else wr.append(el("span", "muted", "–"));
-
-    const kda = el("div"); kda.append(el("div", "", p.avg_kills == null ? ratioText(p) || "–" : kdaText(p)));
-    if (p.avg_kills != null) kda.append(el("div", "lvl muted", ratioText(p) + " KDA"));
-
-    const ro = el("div", "ro");
-    ro.append(p.main_role ? roleImg(p.main_role) : el("span", "muted", "–"));
-    if (p.secondary_role) { const s = el("span", "ro2"); s.append(roleImg(p.secondary_role)); ro.append(s); }
-
-    tr.append(cell("", who), cell("", rk), cell("", wr), cell("", kda),
-      el("td", "hide-sm", num(p.avg_cs_per_min)), el("td", "hide-sm", num(p.avg_vision_per_min)), cell("", ro),
-      cell("", opggLink(p, "")));
-    if (p.rank_updated) tr.title = `Stats updated ${ago(p.rank_updated)}`;
-    tr.onclick = () => openDrawer(p);
-    tr.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDrawer(p); } };
-    body.append(tr);
-  }
+  list.slice(0, shown).forEach((p, i) => body.append(playerRow(p, i)));
   t.append(thead, body);
-  const wrap = el("div", "panel scroll"); wrap.append(t); return wrap;
+  const box = el("div", "box"), sc = el("div", "scroll"); sc.append(t); box.append(sc);
+  if (list.length > PAGE) {
+    const more = el("div", "more"), left = Math.min(PAGE, list.length - shown);
+    more.append(el("span", "", `Showing ${Math.min(shown, list.length)} of ${list.length}`));
+    if (left > 0) { const b = el("button", "", `Show ${left} more`); b.onclick = () => { shown += PAGE; render(); }; more.append(b); }
+    box.append(more);
+  }
+  return box;
 }
 
-$("#dir").onclick = () => { sortDir = -sortDir; render(); };
-$("#clear").onclick = () => { $("#q").value = ""; roleDD.set(""); tierDD.set(""); render(); };
+$("#clear").onclick = () => { $("#q").value = ""; roleSet(""); tierDD.set(""); changed(); };
 
 function render() {
   const list = visible(), out = $("#out"); out.replaceChildren();
-  renderSummary();
-  $("#dir").textContent = sortDir < 0 ? "↓ High to low" : "↑ Low to high";
   $("#clear").hidden = !filtering();
   $("#count").textContent = players.length ? `${filtering() ? `${list.length} of ${players.length}` : players.length} ${players.length === 1 ? "player" : "players"}` : "";
   if (list.length) return out.append(table(list));
@@ -257,14 +295,16 @@ function renderSuggest() {
   selected = items.length ? Math.min(selected, items.length - 1) : -1;
   items.forEach(({ p, i }, n) => {
     const id = riotId(p), li = el("li", n === selected ? "on" : ""), grow = el("span", "grow");
+    li.setAttribute("role", "option");
     grow.append(id.slice(0, i), el("mark", "", id.slice(i, i + q.length)), id.slice(i + q.length));
     li.append(img(rankIcon(p.tier)), grow, el("span", "muted", rankText(p.tier, p.division, p.lp)));
     li.onmousedown = e => { e.preventDefault(); pick(p); };
     ul.append(li);
   });
 }
-function pick(p) { $("#q").value = riotId(p); $("#suggest").style.display = "none"; selected = -1; render(); openDrawer(p); }
-$("#q").addEventListener("input", () => { selected = -1; render(); renderSuggest(); });
+function pick(p) { $("#q").value = riotId(p); $("#suggest").style.display = "none"; selected = -1; changed(); openDrawer(p); }
+let typing = 0;
+$("#q").addEventListener("input", () => { selected = -1; renderSuggest(); clearTimeout(typing); typing = setTimeout(changed, 120); });   // debounced: big rosters re-filter once per pause
 $("#q").addEventListener("focus", renderSuggest);
 $("#q").addEventListener("blur", () => { $("#suggest").style.display = "none"; });
 $("#q").addEventListener("keydown", e => {
@@ -288,19 +328,21 @@ function openDrawer(p) {
   d.append(close, head, opggLink(p, "wide", "View on OP.GG ↗"));
 
   d.append(el("h3", "", "Ranked"),
-    row("Solo/Duo", `${rankText(p.tier, p.division, p.lp)}${games(p) ? `  ·  ${p.wins}W ${p.losses}L` : ""}`),
-    row("Flex", `${rankText(p.flex_tier, p.flex_division, p.flex_lp)}${p.flex_wins + p.flex_losses ? `  ·  ${p.flex_wins}W ${p.flex_losses}L` : ""}`),
-    row("Overall win rate", games(p) ? `${pct(p.win_rate)}  ·  ${games(p)} games` : "–"));
+    row("Solo/Duo", rankQueue(p) === "solo" ? `${rankText(p.tier, p.division, p.lp)}${games(p) ? `  ·  ${p.wins}W ${p.losses}L` : ""}` : "Unranked"),
+    row("Flex", `${rankText(p.flex_tier, p.flex_division, p.flex_lp)}${p.flex_wins + p.flex_losses ? `  ·  ${p.flex_wins}W ${p.flex_losses}L` : ""}${rankQueue(p) === "flex" ? "  ·  the rank shown" : ""}`),
+    row(rankQueue(p) ? `Overall win rate (${QUEUE[rankQueue(p)]})` : `Win rate (${QUEUE[p.stats_queue || "normal"]} games)`,
+      games(p) ? `${pct(p.win_rate)}  ·  ${games(p)} games` : "–"));
   if (games(p)) {
-    const bar = el("div", "bar"), fill = el("div"); bar.style.setProperty("--tier", TIER_COLOR[tierKey(p.tier)]);
+    const bar = el("div", "bar"), fill = el("div");
     fill.style.width = pct(p.win_rate); bar.append(fill); d.append(bar);
   }
-  d.append(el("h3", "", p.recent_games ? `Last ${p.recent_games} ranked games` : "Recent games"),
+  d.append(el("h3", "", "Game stats"),
     row("KDA", p.avg_kills == null ? ratioText(p) || "–" : `${kdaText(p)}  ·  ${ratioText(p)}`),
     row("CS / min", num(p.avg_cs_per_min)),
     row("Vision / min", num(p.avg_vision_per_min)),
     row("Primary role", p.main_role ? roleImg(p.main_role) : "–"),
-    row("Secondary role", p.secondary_role ? roleImg(p.secondary_role) : "–"));
+    row("Secondary role", p.secondary_role ? roleImg(p.secondary_role) : "–"),
+    ...(p.recent_games ? [row("Based on", statsBasis(p))] : []));
   d.append(el("h3", "", "Top champions · by mastery"));
   if (!p.top_champions.length) d.append(row("None", ""));
   else {
@@ -386,34 +428,6 @@ function visibleTeams(fill) {
   return list.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function teamCard(t, fill) {
-  const s = teamStats(t, fill), card = el("div", "panel tcard");
-  const head = el("div", "tc-head"), grow = el("div", "grow"), av = el("div", "av");
-  head.tabIndex = 0;
-  grow.append(el("div", "nm", t.name), el("div", "muted", `${s.n} ${s.n === 1 ? "player" : "players"}`));
-  av.append(el("div", "", avgText(s.avg)), el("div", "", "average"));
-  head.append(grow, av, img(rankIcon(avgTier(s)), "em"));
-  head.title = "Team summary";
-  head.onclick = () => openTeam(t);
-  head.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openTeam(t); } };
-  card.append(head);
-
-  for (const m of byLane(t.members)) {
-    const row = el("div", "tc-row"), rl = el("span", "rl"), pn = el("div", "pn"), nmx = el("div", "pnm", m.game_name);
-    row.tabIndex = 0; row.title = riotId(m);
-    rl.append(laneOf(m) ? roleImg(laneOf(m)) : el("span", "", "–"));
-    if (m.verified) nmx.append(vbadge());
-    if (m.is_captain) { const c = el("span", "cap", "C"); c.title = "Captain"; nmx.append(c); }
-    pn.append(nmx); if (m.top_champions.length) pn.append(champStrip(m));
-    row.append(rl, avatar(m), pn, img(rankIcon(m.tier), "em"), el("span", "rt", rankShort(m.tier, m.division)));
-    row.onclick = () => openDrawer(m);
-    row.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDrawer(m); } };
-    card.append(row);
-  }
-  if (!s.n) card.append(el("div", "t-empty", "No players on this roster yet."));
-  return card;
-}
-
 function openTeam(t) {
   const d = $("#drawer"), fill = poolAvg(), s = teamStats(t, fill); d.replaceChildren(); d.classList.remove("wide");
   const close = closeButton();
@@ -443,14 +457,50 @@ function openTeam(t) {
 }
 
 function renderTeams() {
-  $("#count").textContent = `${teams.length} ${teams.length === 1 ? "team" : "teams"}`;
+  $("#tcount").textContent = `${teams.length} ${teams.length === 1 ? "team" : "teams"}`;
   $("#tv").hidden = !teams.length; $("#teams-empty").hidden = !!teams.length;
   if (!teams.length) {
     return $("#teams-empty").replaceChildren(el("b", "", "No teams yet"), "Teams and their rosters will appear here once they're created.");
   }
   const fill = poolAvg(), list = visibleTeams(fill), board = $("#board"); board.replaceChildren();
   if (!list.length) return board.append(el("div", "empty", "No teams match."));
-  list.forEach(t => board.append(teamCard(t, fill)));
+
+  // One row per team, one column per lane: a roster reads left to right as top, jungle, mid, bot, support.
+  const extra = list.some(t => t.members.some(m => !LANES.includes(laneOf(m))));
+  const tb = el("table"), hr = el("tr");
+  for (const [label, cls] of [["Team", ""], ["Avg rank", ""], ...LANES.map(l => [l, "hide-sm"]), ...(extra ? [["Other", "hide-sm"]] : [])]) {
+    const th = el("th", cls), w = el("div", "th-role");
+    if (ROLES[label]) { w.append(roleImg(label), el("span", "", ROLES[label])); th.append(w); } else th.textContent = label;
+    hr.append(th);
+  }
+  const thead = el("thead"), body = el("tbody"); thead.append(hr);
+  const slotCell = (m, hide = true) => {
+    const td = el("td", hide ? "hide-sm" : ""), c = el("div", "slotc" + (m ? "" : " none"));
+    if (!m) { c.textContent = "–"; td.append(c); return td; }
+    const col = el("div"), nm = el("div", "pnm", m.game_name);
+    if (m.is_captain) { const k = el("span", "cap", "C"); k.title = "Captain"; nm.append(k); }
+    col.append(nm, el("div", "lvl muted", rankShort(m.tier, m.division)));
+    c.append(img(rankIcon(m.tier), "em"), col); td.append(c); td.title = riotId(m);
+    td.onclick = e => { e.stopPropagation(); openDrawer(m); };
+    return td;
+  };
+  for (const t of list) {
+    const s = teamStats(t, fill), tr = el("tr"); tr.tabIndex = 0;
+    const name = el("td", "tn2"); name.append(el("div", "", t.name), el("div", "sub2", `${s.n} ${s.n === 1 ? "player" : "players"}`));
+    const avg = el("td"), rk = el("div", "rk"); rk.append(img(rankIcon(avgTier(s))), el("span", "", avgText(s.avg))); avg.append(rk);
+    tr.append(name, avg);
+    const taken = new Set();
+    for (const l of LANES) { const m = t.members.find(x => laneOf(x) === l && !taken.has(x)); if (m) taken.add(m); tr.append(slotCell(m)); }
+    if (extra) {
+      const rest = t.members.filter(m => !taken.has(m)), td = el("td", "hide-sm");
+      rest.forEach(m => td.append(el("div", "pnm", m.game_name))); tr.append(td);
+    }
+    tr.onclick = () => openTeam(t);
+    tr.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openTeam(t); } };
+    body.append(tr);
+  }
+  tb.append(thead, body);
+  const box = el("div", "box"), sc = el("div", "scroll"); sc.append(tb); box.append(sc); board.append(box);
 }
 $("#tq").addEventListener("input", renderTeams);
 
@@ -469,9 +519,9 @@ const TROPHY = ["M6 9H4.5a2.5 2.5 0 0 1 0-5H6", "M18 9h1.5a2.5 2.5 0 0 0 0-5H18"
   "M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22", "M18 2H6v7a6 6 0 0 0 12 0V2Z"];
 const trophy = () => sv("svg", { viewBox: "0 0 24 24", class: "trophy", "aria-hidden": "true" }, ...TROPHY.map(d => sv("path", { d })));
 const teamHue = name => [...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
-function mono(t) {                                               // a coloured circle with the team's initial: gives every team an identity
-  const m = el("span", "mono" + (t ? "" : " tbd"), t ? t.name[0].toUpperCase() : "?");
-  if (t) m.style.background = `hsl(${teamHue(t.name)} 52% 42%)`;
+function mono(t) {                                               // a coloured square with the team's initial: gives every team an identity
+  const m = el("span", "t-sq" + (t ? "" : " tbd"), t ? t.name[0].toUpperCase() : "?");
+  if (t) m.style.background = `hsl(${teamHue(t.name)} 45% 40%)`;
   return m;
 }
 
@@ -528,7 +578,7 @@ function renderBracket() {
   const has = bracket.length > 0;
   $("#bracket-body").hidden = !has; $("#bracket-empty").hidden = has;
   const nTeams = new Set(bracket.flatMap(m => [m.team_a, m.team_b]).filter(x => x != null)).size;
-  $("#count").textContent = `${nTeams} ${nTeams === 1 ? "team" : "teams"}`;
+  $("#bcount").textContent = `${nTeams} ${nTeams === 1 ? "team" : "teams"}`;
   if (!has) return $("#bracket-empty").replaceChildren(el("b", "", "No bracket yet"), "The tournament bracket will appear here once it's set up.");
 
   const R = totalRounds(), pos = {};
@@ -857,32 +907,120 @@ function openMatch(m, startTab = 0) {
   showDrawer(d, close);
 }
 
+/* ---------- overview ---------- */
+let siteName = "Tournament", lastLoad = 0;
+const goto = h => { location.hash = h; };
+
+function box(...kids) { const b = el("div", "box"); b.append(...kids); return b; }
+function section(title, node, linkText, href) {
+  const s = el("section"), h = el("h2", "sec", title);
+  if (href) { const a = el("a", "", linkText); a.href = href; h.append(a); }
+  s.append(h, node); return s;
+}
+function matchRow(m, R) {
+  const b = el("button", "mrow2"), done = m.winner != null, [sa, sb] = seriesScore(m), ta = teamById(m.team_a), tb = teamById(m.team_b);
+  const side = (t, id, cls) => { const d = el("span", `tm ${cls}${done ? (m.winner === id ? " win" : " lose") : ""}`); d.append(...(cls === "a" ? [mono(t), el("span", "nm", t ? t.name : "TBD")] : [el("span", "nm", t ? t.name : "TBD"), mono(t)])); return d; };
+  b.append(el("span", "rd", roundLabel(m.round, R)), side(ta, m.team_a, "a"), el("span", "sc" + (m.games.length ? "" : " tbp"), m.games.length ? `${sa} – ${sb}` : "vs"), side(tb, m.team_b, "b"));
+  b.onclick = () => goto(`#bracket/${m.round}-${m.slot}`);
+  return b;
+}
+function leadRow(i, name, rank, icon, onclick) {
+  const b = el("button", "lead"), r = el("span", "rt");
+  r.append(el("span", "", rank), img(icon));
+  b.append(el("span", "ix", String(i + 1)), el("span", "nm", name), r); b.onclick = onclick; return b;
+}
+function distRow(label, icon, n, max, color) {
+  const r = el("div", "drow2"), lb = el("span", "lb"), bar = el("div", "bar3"), fill = el("div");
+  if (icon) lb.append(img(icon)); lb.append(el("span", "", label));
+  fill.style.width = `${n / (max || 1) * 100}%`; fill.style.background = color; bar.append(fill);
+  r.append(lb, bar, el("span", "ct", String(n))); return r;
+}
+
+function renderOverview() {
+  const v = $("#overview-view"); v.replaceChildren();
+  const R = bracket.length ? totalRounds() : 0, played = bracket.filter(m => m.winner != null);
+  const final = R ? bracket.find(m => m.round === R && m.slot === 0) : null, champ = final && final.winner != null ? teamById(final.winner) : null;
+  const next = bracket.filter(m => m.winner == null && m.team_a != null && m.team_b != null);
+  const fill = poolAvg();
+
+  const head = el("div", "page-head"); head.append(el("h1", "", siteName)); v.append(head);
+  const st = el("p", "status"), pill = el("span", "pill", !bracket.length ? "Registration" : champ ? "Complete" : "In progress");
+  if (champ) pill.classList.add("done");
+  st.append(pill, el("span", "muted", !bracket.length ? "No bracket yet. Players and teams are still signing up."
+    : champ ? `${champ.name} won the tournament.`
+    : `${next.length ? roundLabel(Math.min(...next.map(m => m.round)), R) : "Waiting for the next round"} · ${played.length} of ${bracket.length} matches played`));
+  v.append(st);
+
+  const stats = el("div", "stats"), stat = (k, val, icon) => {
+    const s = el("div", "stat"), n = el("div", "v"); if (icon) n.append(img(icon)); n.append(el("span", "", val)); s.append(el("div", "k", k), n); stats.append(s);
+  };
+  stat("Players", String(players.length)); stat("Teams", String(teams.length));
+  if (bracket.length) stat("Matches played", `${played.length} / ${bracket.length}`);
+  const pa = fill == null ? null : rankFromValue(fill).tier;
+  stat("Average rank", avgText(fill), pa ? rankIcon(pa) : null);
+  v.append(stats);
+
+  const cols = el("div", "cols"), left = el("div", "col"), right = el("div", "col");
+  if (bracket.length) {
+    const soon = next.sort((a, b) => a.round - b.round || a.slot - b.slot).slice(0, 4);
+    const done = played.sort((a, b) => b.round - a.round || b.slot - a.slot).slice(0, 4);
+    if (soon.length) left.append(section("Up next", box(...soon.map(m => matchRow(m, R))), "Bracket", "#bracket"));
+    if (done.length) left.append(section("Latest results", box(...done.map(m => matchRow(m, R))), soon.length ? "" : "Bracket", soon.length ? "" : "#bracket"));
+  }
+  if (teams.length) {
+    const top = [...teams].sort((a, b) => (teamStats(b, fill).avg ?? -1) - (teamStats(a, fill).avg ?? -1)).slice(0, 5);
+    left.append(section("Strongest teams", box(...top.map((t, i) => { const s = teamStats(t, fill); return leadRow(i, t.name, avgText(s.avg), rankIcon(avgTier(s)), () => openTeam(t)); })), "All teams", "#teams"));
+  }
+  if (!left.children.length) left.append(el("div", "empty", "Matches and teams will show here once they exist."));
+
+  const ranked = players.filter(p => p.tier).sort((a, b) => rankValue(b.tier, b.division, b.lp) - rankValue(a.tier, a.division, a.lp)).slice(0, 5);
+  if (ranked.length) right.append(section("Top players", box(...ranked.map((p, i) => leadRow(i, p.game_name, rankText(p.tier, p.division, p.lp), rankIcon(p.tier), () => openDrawer(p)))), "All players", "#players"));
+  if (players.length) {
+    const groups = [...TIER_FILTERS], count = g => players.filter(p => tierGroup(p.tier) === g).length, mx = Math.max(...groups.map(count));
+    const d1 = el("div", "dist"); groups.forEach(g => d1.append(distRow(g === "MASTER" ? "Master+" : title(g), rankIcon(g), count(g), mx, TIER_COLOR[tierKey(g)])));
+    right.append(section("Rank spread", box(d1)));
+    const rc = r => players.filter(p => p.main_role === r).length, rm = Math.max(...Object.keys(ROLES).map(rc)), d2 = el("div", "dist");
+    Object.keys(ROLES).forEach(r => d2.append(distRow(ROLES[r], roleIcon(r), rc(r), rm, "var(--accent)")));
+    right.append(section("Main roles", box(d2)));
+  }
+  cols.append(left, right); v.append(cols);
+}
+
+const VIEWS = { overview: renderOverview, players: render, teams: renderTeams, bracket: renderBracket };
 const syncHash = h => {   // update the address bar without triggering a re-render (replaceState fires no hashchange)
-  if (typeof history !== "undefined" && location.hash !== h) history.replaceState(null, "", h);
+  if (location.hash !== h) history.replaceState(null, "", h);
 };
+let viewShown = null;
 function route() {
-  const [name, arg, game] = location.hash.slice(1).split("/");
-  const v = { teams: "teams", bracket: "bracket" }[name] || "players";
-  document.title = `${{ players: "Players", teams: "Teams", bracket: "Bracket" }[v]} · Tournament`;
-  for (const name of ["players", "teams", "bracket"]) { $(`#${name}-view`).hidden = v !== name; $(`#tab-${name}`).className = v === name ? "on" : ""; }
-  ({ players: render, teams: renderTeams, bracket: renderBracket })[v]();
+  const [path] = location.hash.slice(1).split("?"), [name, arg, game] = path.split("/");
+  const v = VIEWS[name] ? name : "overview";
+  document.title = `${v === "overview" ? siteName : `${title(v)} · ${siteName}`}`;
+  for (const n of Object.keys(VIEWS)) { $(`#${n}-view`).hidden = v !== n; const t = $(`#tab-${n}`); t.classList.toggle("on", v === n); if (v === n) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current"); }
+  if (v === "players" && viewShown !== "players") stateFromHash();   // read filters from the link only when arriving, not on every refresh
+  if (v !== viewShown) window.scrollTo(0, 0);
+  viewShown = v;
+  VIEWS[v]();
   if (v === "bracket" && arg) {                                              // deep link to a match
     const m = bracket.find(x => `${x.round}-${x.slot}` === arg);
     if (m) openMatch(m, Math.min(Number(game) || 0, m.games.length));
   }
 }
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => { if (!location.hash.startsWith("#players?")) viewShown = null; route(); });
 
+const stamp = () => { $("#stamp").textContent = lastLoad ? `Updated ${ago(new Date(lastLoad).toISOString())}` : "Loading"; };
 let lastData = "";
 async function load() {
   try {
-    const [p, t, b, c] = await Promise.all([fetch("/api/players"), fetch("/api/teams"), fetch("/api/bracket"),
-      fetch("/assets/champions/index.json").catch(() => null)]);   // icons are optional: the page works without them
+    const [p, t, b, c, mt] = await Promise.all([fetch("/api/players"), fetch("/api/teams"), fetch("/api/bracket"),
+      fetch("/assets/champions/index.json").catch(() => null), fetch("/api/meta").catch(() => null)]);   // icons and name are optional: the page works without them
     if (!p.ok || !t.ok || !b.ok) throw new Error("bad status");
     const [pt, tt, bt] = await Promise.all([p.text(), t.text(), b.text()]);
-    $("#err").hidden = true;
+    $("#err").hidden = true; lastLoad = Date.now(); stamp();
     if (c && c.ok && !Object.keys(champIds).length) champIds = await c.json();
-    if (pt + tt + bt === lastData) return;                     // nothing changed: leave the page, and the reader's place on it, alone
+    if (mt && mt.ok && siteName === "Tournament") {
+      siteName = (await mt.json()).name || siteName; $("#brand").textContent = siteName;
+    }
+    if (pt + tt + bt === lastData && viewShown) return;        // nothing changed: leave the page, and the reader's place on it, alone
     lastData = pt + tt + bt;
     players = JSON.parse(pt); teams = JSON.parse(tt); bracket = JSON.parse(bt);
     route();
@@ -892,4 +1030,5 @@ $("#refresh").onclick = load;
 $("#retry").onclick = load;
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 setInterval(() => { if (!document.hidden) load(); }, 60000);     // people register all the time: keep the roster fresh
+setInterval(stamp, 30000);
 load();

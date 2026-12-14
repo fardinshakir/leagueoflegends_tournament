@@ -31,12 +31,19 @@ python web/server.py                             # the site, at http://127.0.0.1
 | `DISCORD_TOKEN` | the bot token (Discord Developer Portal → Bot) |
 | `GUILD_ID` | your server's id; commands are registered there so they appear instantly |
 | `RIOT_API_KEY` | from developer.riotgames.com. A development key expires every 24 hours; apply for a personal key to avoid that |
-| `RIOT_MATCH_COUNT` | ranked games sampled for KDA/CS/vision/role (default 20, max 100; each costs one API call) |
+| `RIOT_MATCH_COUNT` | games sampled instantly at registration so the profile isn't empty (default 20) |
+| `SYNC_CALLS_PER_2MIN` | Riot calls the background sync may use (default 50 of the dev key's 100 per 2 min) |
+| `RIOT_MAX_GAMES` | most games analysed per player (default 2000) |
 | `VERIFIED_ROLE` / `UNVERIFIED_ROLE` | role names (or ids). Verifying gives the first and removes the second (default `Verified` / `Unverified`; empty `VERIFIED_ROLE` turns it off) |
 
 **Roles:** create a `Verified` role (and optionally `Unverified`) in your server, give the bot the **Manage Roles** permission,
 and drag the bot's own role *above* both roles in Server Settings → Roles. Discord refuses otherwise; the bot logs a check at startup
 and tells you if it can't assign them. Running `/verify` as an already-verified player also hands out the role.
+
+**Ranks and stats:** the rank shown is Solo/Duo, else Flex, else unranked. KDA, CS, vision and roles cover **all** of a player's
+games in the same queue (Solo/Duo, else Flex, else normals). Riot has no career-stats endpoint, so a background worker analyses the
+history one game per API call (about 600 games ≈ 24 min at the default pace), saves progress, resumes after a restart, and later
+fetches only new games. Profiles fill in while it runs and say "still syncing".
 
 ## Bot commands
 
@@ -46,7 +53,7 @@ and tells you if it can't assign them. Running `/verify` as an already-verified 
 | `/verify` | checks the icon; on a match saves the player and posts their profile |
 | `/update` | refreshes your stats |
 | `/info [user] [riot_id]` | shows a player's profile |
-| `/team create` | creates a team of five registered players (you must be on it, or have Manage Server) |
+| `/team create` | creates a team of five registered Discord users (you must be on it, or have Manage Server) |
 
 ## The website
 

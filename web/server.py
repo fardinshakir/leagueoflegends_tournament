@@ -32,12 +32,12 @@ PAGES = {                             # url -> (file, content type, cache policy
     "/theme.js": ("theme.js", "text/javascript; charset=utf-8", "no-cache"),
     "/style.css": ("style.css", "text/css; charset=utf-8", "no-cache"),
 }
-ASSET_TYPES = {".png": "image/png", ".svg": "image/svg+xml", ".json": "application/json"}
+ASSET_TYPES = {".png": "image/png", ".svg": "image/svg+xml", ".json": "application/json", ".woff2": "font/woff2"}
 ROBOTS = b"User-agent: *\nDisallow: /\n"           # a player roster shouldn't be indexed by search engines
 
 # The page loads scripts and styles from this server only; the one outside host is Riot's image CDN (profile icons).
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://ddragon.leagueoflegends.com; "
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://ddragon.leagueoflegends.com; font-src 'self'; "
                                "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -47,7 +47,7 @@ SECURITY_HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
 }
 
-PLAYER_FIELDS = """game_name tag_line summoner_level icon_url platform tier division lp wins losses win_rate
+PLAYER_FIELDS = """game_name tag_line summoner_level icon_url platform tier division lp wins losses win_rate rank_queue stats_queue stats_total stats_synced
     flex_tier flex_division flex_lp flex_wins flex_losses mastery_score top_champions recent_games recent_win_rate
     avg_kda avg_kills avg_deaths avg_assists avg_cs_per_min avg_vision_per_min main_role secondary_role
     verified verified_at rank_updated created_at""".split()
@@ -77,7 +77,7 @@ def query(sql, args=()):
     try:
         return [dict(r) for r in con.execute(sql, args)]
     except sqlite3.OperationalError as e:
-        if "no such table" in str(e):
+        if "no such table" in str(e) or "no such column" in str(e):          # schema not set up yet (the bot does that on start)
             return []
         raise Unavailable() from e
     finally:
@@ -100,7 +100,7 @@ def _json(text, default):
 
 
 def players():
-    return [_player(r) for r in query(f"SELECT discord_id, {', '.join(PLAYER_FIELDS)} FROM players")]
+    return [_player(r) for r in query(f"SELECT discord_id, {', '.join(PLAYER_FIELDS)} FROM players WHERE verified = 1")]
 
 
 def teams():
@@ -109,7 +109,7 @@ def teams():
     for t in query("SELECT id, name FROM teams ORDER BY name COLLATE NOCASE"):
         members = query(
             f"SELECT p.discord_id, {', '.join('p.' + f for f in PLAYER_FIELDS)}, m.slot, m.is_captain FROM team_members m "
-            "JOIN players p ON p.discord_id = m.discord_id WHERE m.team_id = ? ORDER BY m.is_captain DESC, p.game_name COLLATE NOCASE", (t["id"],))
+            "JOIN players p ON p.discord_id = m.discord_id WHERE m.team_id = ? AND p.verified = 1 ORDER BY m.is_captain DESC, p.game_name COLLATE NOCASE", (t["id"],))
         t["members"] = [{**_player(r), "slot": r["slot"], "is_captain": r["is_captain"]} for r in members]
         result.append(t)
     return result
@@ -128,7 +128,11 @@ def bracket():
     return matches
 
 
-API = {"/api/players": players, "/api/teams": teams, "/api/bracket": bracket}
+def meta():
+    return {"name": os.environ.get("TOURNAMENT_NAME", "Tournament")[:60]}
+
+
+API = {"/api/players": players, "/api/teams": teams, "/api/bracket": bracket, "/api/meta": meta}
 
 
 def _asset(path):

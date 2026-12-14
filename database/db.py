@@ -14,7 +14,8 @@ def connect() -> sqlite3.Connection:
     # Migration: CREATE IF NOT EXISTS won't add columns to an older DB. Add each new column here too.
     have = {r[1] for r in con.execute("PRAGMA table_info(players)")}
     for col, typ in {"icon_url": "TEXT", "avg_kills": "REAL", "avg_deaths": "REAL", "avg_assists": "REAL", "platform": "TEXT",
-                     "secondary_role": "TEXT", "verified": "INTEGER NOT NULL DEFAULT 0", "verified_at": "TEXT"}.items():
+                     "secondary_role": "TEXT", "verified": "INTEGER NOT NULL DEFAULT 0", "verified_at": "TEXT",
+                     "rank_queue": "TEXT", "stats_queue": "TEXT", "stats_total": "INTEGER", "stats_synced": "INTEGER"}.items():
         if col not in have:
             con.execute(f"ALTER TABLE players ADD COLUMN {col} {typ}")
     return con
