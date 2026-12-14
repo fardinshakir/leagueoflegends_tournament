@@ -1,0 +1,88 @@
+# League of Legends tournament manager
+
+A Discord bot plus a small read-only website for running a community League of Legends tournament.
+
+- **Players** register with `/register Name#TAG` and prove the account is theirs by setting a profile icon (`/verify`).
+  Only after that does the bot pull their ranked stats and save them.
+- **Teams** of five are created with `/team create`; lanes are assigned from each player's main and secondary role.
+- **The website** shows players, teams and a bracket with match details (draft, objective timeline, gold graph, scoreboards).
+
+```
+discord_bot/   the bot (py-cord): commands, Riot API client, team and lane logic
+database/      SQLite schema + helpers, and a demo-data generator
+web/           the read-only website (Python standard library only, no dependencies)
+```
+
+## Run it locally
+
+Python 3.11 or newer.
+
+```bash
+pip install -r discord_bot/requirements.txt
+cp discord_bot/sample.env discord_bot/.env      # then fill in the values (never commit .env)
+python discord_bot/bot.py                        # the bot
+python web/server.py                             # the site, at http://127.0.0.1:8000
+```
+
+`discord_bot/.env`:
+
+| Variable | What |
+|---|---|
+| `DISCORD_TOKEN` | the bot token (Discord Developer Portal → Bot) |
+| `GUILD_ID` | your server's id; commands are registered there so they appear instantly |
+| `RIOT_API_KEY` | from developer.riotgames.com. A development key expires every 24 hours; apply for a personal key to avoid that |
+| `RIOT_MATCH_COUNT` | ranked games sampled for KDA/CS/vision/role (default 20, max 100; each costs one API call) |
+| `VERIFIED_ROLE` / `UNVERIFIED_ROLE` | role names (or ids). Verifying gives the first and removes the second (default `Verified` / `Unverified`; empty `VERIFIED_ROLE` turns it off) |
+
+**Roles:** create a `Verified` role (and optionally `Unverified`) in your server, give the bot the **Manage Roles** permission,
+and drag the bot's own role *above* both roles in Server Settings → Roles. Discord refuses otherwise; the bot logs a check at startup
+and tells you if it can't assign them. Running `/verify` as an already-verified player also hands out the role.
+
+## Bot commands
+
+| Command | |
+|---|---|
+| `/register Name#TAG` | starts registration: private message with an icon to set. Nothing is saved yet |
+| `/verify` | checks the icon; on a match saves the player and posts their profile |
+| `/update` | refreshes your stats |
+| `/info [user] [riot_id]` | shows a player's profile |
+| `/team create` | creates a team of five registered players (you must be on it, or have Manage Server) |
+
+## The website
+
+Read-only, public pages: **Players**, **Teams**, **Bracket**. Settings (all optional environment variables):
+
+| Variable | Default | |
+|---|---|---|
+| `WEB_HOST` | `127.0.0.1` | keep it on localhost and put a reverse proxy in front |
+| `WEB_PORT` | `8000` | |
+| `TOURNAMENT_DB` | `database/tournament.db` | |
+| `WEB_ID_SALT` | random each start | secret used to make the opaque player ids |
+
+What it is careful about:
+
+- **No identities leak.** Discord IDs and Riot account IDs (puuid) are never sent to the browser; players get an opaque id.
+  Only an explicit list of columns is served, so a column added later stays private until it is listed in `web/server.py`.
+- **Strict Content-Security-Policy** (no inline scripts or styles), plus `nosniff`, no framing, no referrer, same-origin only.
+- All text from the database goes into the page with `textContent`, never as HTML.
+- Only `GET`/`HEAD`; the database is opened read-only; a busy database is a `503`, never an empty page.
+- `robots.txt` asks search engines not to index it.
+
+Sample data for development: `python database/seed_dummy.py` (100 players, 20 teams, a finished bracket),
+`python database/seed_dummy.py --clear` removes only that data.
+
+## Deploying
+
+The site speaks plain HTTP, so run it behind a reverse proxy (Caddy or nginx) that provides HTTPS, and only open ports 80/443.
+
+1. **Rotate secrets first.** If a bot token or Riot key was ever pasted into a file, a chat or a commit, reset it.
+2. Create `discord_bot/.env` on the server (`chmod 600`), owned by the user that runs the services.
+3. Run the bot and `web/server.py` as two systemd services under an unprivileged user, restarting on failure.
+4. Proxy to `127.0.0.1:8000`; add `Strict-Transport-Security` at the proxy and, if the roster should be private, basic auth.
+5. Back up `database/tournament.db` (for example with `sqlite3 tournament.db ".backup backup.db"` on a schedule).
+
+## Credits and legal
+
+This project is not endorsed by Riot Games and does not reflect the views or opinions of Riot Games or anyone officially involved
+in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of
+Riot Games, Inc. Rank emblems, role icons and champion artwork in `web/assets/` are the property of Riot Games.

@@ -1,0 +1,31 @@
+import sqlite3
+from pathlib import Path
+
+HERE = Path(__file__).parent
+DB_PATH = HERE / "tournament.db"
+
+
+def connect() -> sqlite3.Connection:
+    """Open the DB, creating tables on first use."""
+    con = sqlite3.connect(DB_PATH)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys = ON")
+    con.executescript((HERE / "schema.sql").read_text())
+    # Migration: CREATE IF NOT EXISTS won't add columns to an older DB. Add each new column here too.
+    have = {r[1] for r in con.execute("PRAGMA table_info(players)")}
+    for col, typ in {"icon_url": "TEXT", "avg_kills": "REAL", "avg_deaths": "REAL", "avg_assists": "REAL", "platform": "TEXT",
+                     "secondary_role": "TEXT", "verified": "INTEGER NOT NULL DEFAULT 0", "verified_at": "TEXT"}.items():
+        if col not in have:
+            con.execute(f"ALTER TABLE players ADD COLUMN {col} {typ}")
+    return con
+
+
+if __name__ == "__main__":
+    con = connect()
+    con.execute(
+        "INSERT OR REPLACE INTO players (discord_id, puuid, game_name, tag_line) VALUES (1, 'x', 'a', 'b')"
+    )
+    assert con.execute("SELECT game_name FROM players WHERE discord_id=1").fetchone()[0] == "a"
+    con.execute("DELETE FROM players WHERE discord_id=1")
+    con.commit()
+    print("ok", DB_PATH)
