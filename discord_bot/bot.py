@@ -856,4 +856,29 @@ async def team_create(ctx: discord.ApplicationContext, name: discord.Option(str,
     await ctx.delete()                        # drop the private placeholder
 
 
+async def team_names(ctx: discord.AutocompleteContext):
+    typed = (ctx.value or "").lower()
+    names = [r["name"] for r in db.execute("SELECT name FROM teams ORDER BY name COLLATE NOCASE")]
+    return [n for n in names if typed in n.lower()][:25]
+
+
+@team.command(name="remove", description="Delete a team (staff and server managers)")
+async def team_remove(ctx: discord.ApplicationContext,
+                      name: discord.Option(str, "Team name", autocomplete=team_names)):
+    await ctx.defer(ephemeral=True)
+    staff = any(r.name.lower() == STAFF_ROLE.lower() for r in getattr(ctx.author, "roles", []))
+    if not (staff or await can_manage(ctx)):
+        return await ctx.respond(f"Only {STAFF_ROLE} or server managers can remove a team.")
+    row = db.execute("SELECT id, name FROM teams WHERE name = ? COLLATE NOCASE", (" ".join(name.split()),)).fetchone()
+    if not row:
+        return await ctx.respond(f"There's no team called **{name}**.")
+    try:
+        with db:
+            db.execute("DELETE FROM teams WHERE id = ?", (row["id"],))       # the roster rows go with it
+    except sqlite3.IntegrityError:                                           # matches point at it
+        return await ctx.respond(f"**{row['name']}** is in the bracket, so it can't be removed.")
+    log(f"[team remove] {row['name']} by {ctx.author.display_name}")
+    await ctx.respond(f"Removed **{row['name']}**. Its players are free to join another team.")
+
+
 bot.run(os.environ["DISCORD_TOKEN"])

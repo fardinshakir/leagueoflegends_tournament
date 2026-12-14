@@ -55,6 +55,7 @@ fetches only new games. Profiles fill in while it runs and say "still syncing".
 | `/update` | refreshes your stats |
 | `/info [user] [riot_id]` | shows a player's profile |
 | `/team create` | creates a team of five registered Discord users (you must be on it, or have Manage Server) |
+| `/team remove` | deletes a team that isn't in the bracket (Gaming Staff, server managers or the bot owner) |
 
 ## The website
 
@@ -65,6 +66,8 @@ Read-only, public pages: **Players**, **Teams**, **Bracket**. Settings (all opti
 | `WEB_HOST` | `127.0.0.1` | keep it on localhost and put a reverse proxy in front |
 | `WEB_PORT` | `8000` | |
 | `TOURNAMENT_DB` | `database/tournament.db` | |
+| `TOURNAMENT_NAME` | `Tournament` | shown in the header and on the home page |
+| `TOURNAMENT_DATE` / `TOURNAMENT_FORMAT` | unset | free text for the home page table; the row is hidden when unset |
 | `WEB_ID_SALT` | random each start | secret used to make the opaque player ids |
 
 What it is careful about:

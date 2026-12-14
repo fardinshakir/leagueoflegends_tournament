@@ -152,6 +152,22 @@ async def verify_checks():
     await bot["inqueue"].callback(who)
     assert sent[1] == "Only the bot owner can see this."
 
+    # /team remove: staff only, frees the players, and leaves a team that's in the bracket alone
+    db.execute("INSERT INTO players (discord_id, puuid, game_name, tag_line) VALUES (50, 'p50', 'Cy', 'NA1')")
+    for tid, team_name in ((1, "Reds"), (2, "Blues")):
+        db.execute("INSERT INTO teams (id, name) VALUES (?, ?)", (tid, team_name))
+    db.execute("INSERT INTO team_members (team_id, discord_id, slot, is_captain) VALUES (1, 50, 'TOP', 1)")
+    db.execute("INSERT INTO matches (round, slot, team_a, best_of) VALUES (1, 0, 2, 1)")
+    db.commit()
+    sent.clear()
+    who.author.roles, who.author.display_name = [], "ann"
+    await bot["team_remove"].callback(who, "reds")
+    who.author.roles = [types.SimpleNamespace(name="Gaming Staff")]
+    await bot["team_remove"].callback(who, "reds")
+    await bot["team_remove"].callback(who, "Blues")
+    assert "Only" in sent[0] and "Removed **Reds**" in sent[1] and "in the bracket" in sent[2], sent
+    assert db.execute("SELECT count(*) FROM team_members").fetchone()[0] == 0
+
     # errors reach the owner's DMs, and a repeating one is sent once
     dms = []
 

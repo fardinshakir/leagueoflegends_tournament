@@ -142,7 +142,8 @@ def bracket():
 
 
 def meta():
-    return {"name": os.environ.get("TOURNAMENT_NAME", "Tournament")[:60]}
+    return {"name": os.environ.get("TOURNAMENT_NAME", "Tournament")[:60],
+            "date": os.environ.get("TOURNAMENT_DATE", "")[:60], "format": os.environ.get("TOURNAMENT_FORMAT", "")[:100]}
 
 
 API = {"/api/players": players, "/api/teams": teams, "/api/bracket": bracket, "/api/meta": meta}
