@@ -7,8 +7,11 @@ and remembers each game it has analysed (table match_stats):
   * the player's stats are recomputed as it goes, so profiles fill in while it runs.
 """
 import asyncio
+import json
 import sqlite3
 import traceback
+from functools import lru_cache
+from pathlib import Path
 
 import aiohttp
 
@@ -18,6 +21,24 @@ SAVE_EVERY = 25          # recompute and save the player's stats after this many
 STAT_COLUMNS = ["recent_games", "recent_win_rate", "avg_kda", "avg_kills", "avg_deaths", "avg_assists",
                 "avg_cs_per_min", "avg_vision_per_min", "main_role", "secondary_role"]
 ROW_COLUMNS = ["puuid", "match_id", "queue", "win", "kills", "deaths", "assists", "cs", "vision", "duration", "role", "champion"]
+
+
+@lru_cache(maxsize=1)
+def champion_names():
+    """match-v5 calls Wukong "MonkeyKing": map that back to the display name, using the website's champion list."""
+    index = Path(__file__).parent.parent / "web" / "assets" / "champions" / "index.json"
+    return {file.lower(): name for name, file in json.loads(index.read_text(encoding="utf-8")).items()}
+
+
+def set_top_champions(db, puuid):
+    """The three champions this player has played most in ranked (solo or flex), from the games analysed so far."""
+    rows = db.execute("SELECT champion, COUNT(*), SUM(win) FROM match_stats WHERE puuid = ? AND queue IN (420, 440) "
+                      "AND duration >= 300 AND champion != '' GROUP BY champion ORDER BY COUNT(*) DESC, SUM(win) DESC, champion LIMIT 3",
+                      (puuid,)).fetchall()
+    top = json.dumps([{"name": champion_names().get(c.lower(), c), "games": n, "wins": w} for c, n, w in rows])
+    db.execute("UPDATE players SET top_champions = ? WHERE puuid = ?", (top, puuid))
+    db.commit()
+    return top
 
 
 def store_rows(db, puuid, rows):
@@ -36,7 +57,7 @@ def recompute(db, puuid, queue_name, total):
     sets = ", ".join(f"{c} = ?" for c in STAT_COLUMNS) + ", stats_queue = ?, stats_total = ?, stats_synced = ?"
     db.execute(f"UPDATE players SET {sets} WHERE puuid = ?",
                (*(stats[c] for c in STAT_COLUMNS), queue_name, total, len(rows), puuid))
-    db.commit()
+    set_top_champions(db, puuid)                              # (commits)
     return len(rows)
 
 

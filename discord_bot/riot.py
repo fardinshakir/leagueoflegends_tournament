@@ -1,5 +1,4 @@
 import asyncio
-import json
 import os
 import time
 from collections import Counter, deque
@@ -205,12 +204,14 @@ def icon_url(icon_id):
     return f"https://ddragon.leagueoflegends.com/cdn/{_version}/img/profileicon/{icon_id}.png" if _version else None
 
 
-async def lookup_icon(puuid: str):
-    """Cheap lookup (2 Riot calls): (platform, current profile icon id). Also loads the Data Dragon version for icon_url()."""
+async def lookup_icon(puuid: str, platform: str | None = None):
+    """Cheap lookup (2 Riot calls, 1 if the platform is already known): (platform, current profile icon id).
+    Also loads the Data Dragon version for icon_url()."""
     acc = f"https://{ACCOUNT_HOST}.api.riotgames.com"
     async with aiohttp.ClientSession() as s:
-        where = await _get(s, f"{acc}/riot/account/v1/region/by-game/lol/by-puuid/{puuid}")
-        platform = to_platform(where["region"])
+        if platform is None:
+            where = await _get(s, f"{acc}/riot/account/v1/region/by-game/lol/by-puuid/{puuid}")
+            platform = to_platform(where["region"])
         summoner = await _get(s, f"https://{platform}.api.riotgames.com/lol/summoner/v4/summoners/by-puuid/{puuid}")
         await _champ_names(s)  # side effect: loads the current Data Dragon version
     return platform, summoner["profileIconId"]
@@ -312,11 +313,10 @@ async def fetch_player(riot_id: str | None = None, puuid: str | None = None) -> 
         reg = f"https://{CLUSTER[platform]}.api.riotgames.com"
         plat = f"https://{platform}.api.riotgames.com"
 
-        summoner, entries, mastery_total, top, names = await asyncio.gather(
+        summoner, entries, mastery_total, _ = await asyncio.gather(
             _get(s, f"{plat}/lol/summoner/v4/summoners/by-puuid/{puuid}"),
             _get(s, f"{plat}/lol/league/v4/entries/by-puuid/{puuid}"),
             _get(s, f"{plat}/lol/champion-mastery/v4/scores/by-puuid/{puuid}"),
-            _get(s, f"{plat}/lol/champion-mastery/v4/champion-masteries/by-puuid/{puuid}/top?count=3"),
             _champ_names(s),
         )
         ids, stats_queue = await history_ids(s, reg, puuid)
@@ -352,11 +352,6 @@ async def fetch_player(riot_id: str | None = None, puuid: str | None = None) -> 
         "_rows": rows,                                                  # not a column: the bot stores these so the sync never refetches them
         "flex_tier": ftier, "flex_division": fdiv, "flex_lp": flp, "flex_wins": fw, "flex_losses": fl,
         "mastery_score": mastery_total,
-        "top_champions": json.dumps([
-            {"name": names.get(c["championId"], str(c["championId"])),
-             "level": c["championLevel"], "points": c["championPoints"]}
-            for c in top
-        ]),
         **stats,
         "assigned_score": sc,
         "assigned_tier": label(sc),

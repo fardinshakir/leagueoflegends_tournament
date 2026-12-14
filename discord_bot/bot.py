@@ -8,6 +8,7 @@ import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import discord
 from discord.ext import tasks
@@ -19,7 +20,7 @@ sys.path.append(str(Path(__file__).parent.parent))  # so `database` is importabl
 import riot  # noqa: E402
 from database.db import connect  # noqa: E402
 from riot import RiotError, fetch_icon, fetch_player, icon_url, lookup_icon, resolve_account  # noqa: E402
-from sync import Syncer, store_rows  # noqa: E402
+from sync import Syncer, set_top_champions, store_rows  # noqa: E402
 from teams import assign_lanes, rank_name, rank_value, team_average  # noqa: E402
 
 bot = discord.Bot(debug_guilds=[int(os.environ["GUILD_ID"])])
@@ -45,6 +46,33 @@ syncer = Syncer(db, per_2min=int(os.getenv("SYNC_CALLS_PER_2MIN", "50")), log=lo
 async def refresh_loop():
     if refresh_loop.current_loop:                      # (skip the run at startup: enqueue_unfinished covers that)
         syncer.enqueue_everyone()                      # pick up games played since; cheap, only unseen games are fetched
+    await refresh_discord_profiles()                   # (runs at startup too: it costs no Riot calls)
+
+
+# ---- Discord name and avatar, copied for the website ----
+async def save_discord(member):
+    """Store a player's display name and avatar. The image is only downloaded when it has changed."""
+    try:
+        asset = member.display_avatar.with_size(64).with_static_format("png")
+        row = db.execute("SELECT discord_avatar_key FROM players WHERE discord_id = ?", (member.id,)).fetchone()
+        if not row:
+            return
+        image = None if row["discord_avatar_key"] == asset.key else await asset.read()
+        with db:
+            db.execute("UPDATE players SET discord_name = ?, discord_avatar = COALESCE(?, discord_avatar), discord_avatar_key = ? "
+                       "WHERE discord_id = ?", (member.display_name, image, asset.key, member.id))
+    except Exception as e:                                     # cosmetic: never let it break a registration
+        log(f"[discord] couldn't save the profile of {member.id}: {e}")
+
+
+async def refresh_discord_profiles():
+    """Everyone's current name and avatar: fills in older rows and follows renames."""
+    guild = bot.get_guild(int(os.environ["GUILD_ID"]))
+    for r in db.execute("SELECT discord_id FROM players WHERE verified = 1").fetchall():
+        try:
+            await save_discord(await guild.fetch_member(r["discord_id"]))
+        except (discord.HTTPException, AttributeError):        # left the server, or the guild isn't cached yet: keep what we have
+            pass
 
 
 # ---- registration = proving the account is yours: the icon challenge ----
@@ -164,7 +192,7 @@ def challenge_embed(title, intro, icon_id, command, current_icon=None):
         "1. Open the League client and click your profile icon.\n"
         "2. Choose *Change icon* and pick this one.\n"
         "3. Come back and run the command again. You can switch your icon back afterwards.\n"
-        "-# It can take a few minutes for your new icon to show up. That delay is on Riot's end, not the bot's. If it doesn't match yet, wait and try again."))
+        "-# It can take a few minutes for your new icon to show up. That delay is on Riot's end, not the bot's. The bot keeps checking and finishes on its own, so you can just wait."))
     if icon_url(icon_id):
         embed.set_image(url=icon_url(icon_id))
     if current_icon is not None and icon_url(current_icon):      # what Riot says the account wears right now: tells "wrong icon" from "Riot hasn't caught up yet"
@@ -188,6 +216,7 @@ async def on_ready():
         syncer.enqueue_unfinished()                    # anyone whose history wasn't fully analysed before the last restart
         asyncio.create_task(syncer.run())
         asyncio.create_task(profile_worker())
+        asyncio.create_task(auto_verify_worker())
         for r in db.execute("SELECT discord_id, puuid FROM players WHERE verified = 1 AND summoner_level IS NULL").fetchall():
             profile_queue.put_nowait((r["discord_id"], r["puuid"], None))      # verified, but the bot stopped before pulling stats
     guild = bot.get_guild(int(os.environ["GUILD_ID"]))
@@ -196,6 +225,8 @@ async def on_ready():
     if backfilled:  # on_ready can fire again after a reconnect
         return
     backfilled = True
+    for r in db.execute("SELECT puuid FROM players WHERE verified = 1").fetchall():
+        set_top_champions(db, r["puuid"])              # no Riot calls: rebuilt from the games already stored
     # Rows saved before icon_url/platform existed: fill them in so /info and the web page show the icon.
     for r in db.execute("SELECT puuid FROM players WHERE icon_url IS NULL OR platform IS NULL").fetchall():
         try:
@@ -228,10 +259,6 @@ def rank_text(tier, div, lp):
 def bar(frac, n=10):
     f = int(frac * n + 0.5)  # round half up (Python's round() sends 6.5 down to 6)
     return "▰" * f + "▱" * (n - f)
-
-
-def short(n):
-    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1e3 else str(n)
 
 
 def record(w, l):
@@ -289,10 +316,10 @@ def build_embed(p):
         embed.add_field(name="CS / min", value=f"**{p['avg_cs_per_min']}**")
         embed.add_field(name="Vision / min", value=f"**{p['avg_vision_per_min']}**")
 
-    champs = json.loads(p["top_champions"] or "[]")
+    champs = [c for c in json.loads(p["top_champions"] or "[]") if "games" in c]
     if champs:
-        embed.add_field(name="Top champions", inline=False, value="\n".join(
-            f"{i}. **{c['name']}** · Lv {c['level']} · {short(c['points'])} pts" for i, c in enumerate(champs, 1)))
+        embed.add_field(name="Most played in ranked", inline=False, value="\n".join(
+            f"{i}. **{c['name']}** · {c['games']} games · {c['wins'] / c['games']:.0%} wins" for i, c in enumerate(champs, 1)))
     footer = f"Mastery score {p['mastery_score'] or 0:,}"
     if p["recent_games"]:
         footer += f" · KDA, CS, vision, role: {stats_label(p)}"
@@ -304,6 +331,7 @@ def build_embed(p):
 @bot.slash_command(description="Link your Riot account (you'll prove it's yours with a profile icon)")
 async def register(ctx: discord.ApplicationContext, riot_id: discord.Option(str, "Name#TAG")):
     await ctx.defer(ephemeral=True)  # privacy is fixed at defer time: nothing public until the account is verified
+    watching[ctx.author.id] = (ctx, time.time())
     try:
         acct = await resolve_account(riot_id)
     except RiotError as e:
@@ -444,6 +472,7 @@ def save_player(uid, p):
         db.execute(f"INSERT INTO players ({', '.join(p)}) VALUES ({', '.join('?' * len(p))}) "
                    f"ON CONFLICT(discord_id) DO UPDATE SET {updates}", list(p.values()))
     store_rows(db, p["puuid"], rows)
+    p["top_champions"] = set_top_champions(db, p["puuid"])
     syncer.enqueue(p["puuid"])
     p["verified"] = db.execute("SELECT verified FROM players WHERE discord_id = ?", (uid,)).fetchone()[0]
     return p
@@ -497,6 +526,53 @@ async def profile_worker():
                 log(f"[profile] couldn't post the card ({e})")
 
 
+# ---- the bot checks pending icons itself, so nobody has to keep running /verify while Riot catches up ----
+CHECK_GAP = 3        # seconds between automatic checks: at most 40 Riot calls per 2 minutes, however many are waiting
+RECHECK = 45         # seconds before the same registration is looked at again
+watching = {}        # discord id -> (ctx, when): where to reply. Lost on a restart, then the player gets a DM
+checked = {}         # discord id -> (platform or None, when last checked)
+
+
+async def reply_target(uid):
+    """The command they ran if Discord still accepts replies to it (15 minutes), otherwise their DMs."""
+    ctx, when = watching.get(uid, (None, 0))
+    if ctx is not None and time.time() - when < 14 * 60:
+        return ctx
+    guild = bot.get_guild(int(os.environ["GUILD_ID"]))
+    member = await guild.fetch_member(uid)
+
+    async def dm(content=None, ephemeral=False, **kw):
+        await member.send(content, **kw)
+    return SimpleNamespace(author=member, respond=dm, followup=SimpleNamespace(send=dm), channel=SimpleNamespace(send=dm))
+
+
+async def auto_check():
+    """Check the one pending registration that has waited longest since its last look. Finishes it on a match."""
+    now = time.time()
+    due = [r for r in db.execute("SELECT * FROM pending_registrations WHERE expires_at > ?", (now,)).fetchall()
+           if now - checked.get(r["discord_id"], (None, r["started_at"]))[1] >= RECHECK]
+    if not due:
+        return
+    reg = min(due, key=lambda r: checked.get(r["discord_id"], (None, 0))[1])
+    uid = reg["discord_id"]
+    checked[uid] = (checked.get(uid, (None, 0))[0], now)          # marked first: a failing account can't hog the queue
+    platform, icon_now = await lookup_icon(reg["puuid"], checked[uid][0])
+    checked[uid] = (platform, now)
+    fresh = active_registration(uid)                              # they may have verified or restarted meanwhile
+    if fresh and fresh["puuid"] == reg["puuid"] and icon_now == fresh["icon"]:
+        await advance(await reply_target(uid), fresh, icon_now, platform)
+
+
+async def auto_verify_worker():
+    riot.PRIORITY.set(1)                                          # behind commands, ahead of history sync
+    while True:
+        await asyncio.sleep(CHECK_GAP)
+        try:
+            await auto_check()
+        except Exception as e:                                    # expired key, left the server, DMs closed...
+            log(f"[auto-verify] {e}")
+
+
 async def advance(ctx, reg, icon_now, platform):
     """A registration is waiting on its icon challenge: finish it if the icon matches, otherwise remind them."""
     log(f"[verify] {reg['game_name']}#{reg['tag_line']}: Riot reports icon {icon_now}, the challenge icon is {reg['icon']} -> "
@@ -504,22 +580,28 @@ async def advance(ctx, reg, icon_now, platform):
     if icon_now != reg["icon"]:
         return await ctx.respond(embed=challenge_embed(
             "Not yet", f"Your profile icon isn't the challenge icon yet for **{reg['game_name']}#{reg['tag_line']}**.", reg["icon"], "/verify", current_icon=icon_now))
+    if not active_registration(ctx.author.id):                        # /verify and the automatic check can both get here
+        return await ctx.respond("You're already verified.", ephemeral=True)
     try:
         mark_verified(ctx.author.id, reg, platform, icon_now)          # proven: save it now, stats follow
     except sqlite3.IntegrityError:
-        return await ctx.respond("That Riot account is already registered by another Discord user.")
-    drop_registration(ctx.author.id)
+        return await ctx.respond("That Riot account is already registered by another Discord user.", ephemeral=True)
+    drop_registration(ctx.author.id)                                   # no await since the check above: only one caller gets this far
+    watching.pop(ctx.author.id, None)
+    checked.pop(ctx.author.id, None)
+    profile_queue.put_nowait((ctx.author.id, reg["puuid"], ctx))       # queued before replying: a closed DM can't lose it
+    await save_discord(ctx.author)
     role_failed = await grant_roles(ctx) == "failed"
     await ctx.respond(f"Verified **{reg['game_name']}#{reg['tag_line']}**. Your rank and stats are loading; "
-                      "your profile card will be posted here when they're ready."
+                      "your profile card will follow when they're ready."
                       + ("\nI couldn't give you the Verified role. Please tell a server admin: the bot needs the Manage Roles "
-                         "permission, with its role above the Verified role." if role_failed else ""))
-    profile_queue.put_nowait((ctx.author.id, reg["puuid"], ctx))
+                         "permission, with its role above the Verified role." if role_failed else ""), ephemeral=True)
 
 
 @bot.slash_command(description="Finish registering: check that your profile icon matches the challenge")
 async def verify(ctx: discord.ApplicationContext):
     await ctx.defer(ephemeral=True)
+    watching[ctx.author.id] = (ctx, time.time())
     reg = active_registration(ctx.author.id)
     if not reg:
         row = db.execute("SELECT puuid, game_name, tag_line, verified FROM players WHERE discord_id = ?", (ctx.author.id,)).fetchone()

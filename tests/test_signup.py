@@ -78,7 +78,23 @@ async def verify_checks():
                                 followup=types.SimpleNamespace(send=post))
     reg = {"puuid": "p1", "game_name": "Ann", "tag_line": "NA1", "icon": 5}
 
-    await bot["advance"](ctx, reg, 5, "na1")
+    wearing = [1]
+
+    async def lookup_icon(puuid, platform=None):
+        return "na1", wearing[0]
+
+    bot.update(lookup_icon=lookup_icon, RECHECK=0)
+    bot["start_registration"](7, {"puuid": "p1", "game_name": "Ann", "tag_line": "NA1", "icon_id": 1})
+    bot["db"].execute("UPDATE pending_registrations SET icon = 5")
+    bot["watching"][7] = (ctx, bot["time"].time())
+
+    await bot["auto_check"]()                                                  # old icon: nothing happens
+    assert not said and db.execute("SELECT count(*) FROM players").fetchone()[0] == 0
+    wearing[0] = 5
+    await bot["auto_check"]()                                                  # Riot caught up: verified without /verify
+    await bot["advance"](ctx, reg, 5, "na1")                                   # a late manual /verify changes nothing
+    assert said[-1] == "You're already verified." and bot["profile_queue"].qsize() == 1
+    said.pop()
     row = db.execute("SELECT * FROM players WHERE discord_id = 7").fetchone()
     assert row["verified"] == 1 and row["summoner_level"] is None and said and not cards      # verified before any stats
 
@@ -92,6 +108,12 @@ async def verify_checks():
     await REAL_SLEEP(0.1)
     assert db.execute("SELECT count(*) FROM players").fetchone()[0] == 0        # ...stays unregistered
     worker.cancel()
+
+    game = {"queue": 420, "kills": 0, "deaths": 0, "assists": 0, "cs": 0, "vision": 0, "duration": 1800, "role": ""}
+    picks = [("MonkeyKing", 1, 420), ("MonkeyKing", 0, 440), ("Ahri", 1, 420), ("Teemo", 1, 400)]       # 400 = normals: not counted
+    bot["store_rows"](db, "p9", [{**game, "match_id": f"NA1_{n}", "champion": c, "win": w, "queue": q} for n, (c, w, q) in enumerate(picks)])
+    top = bot["json"].loads(bot["set_top_champions"](db, "p9"))
+    assert top == [{"name": "Wukong", "games": 2, "wins": 1}, {"name": "Ahri", "games": 1, "wins": 1}], top
 
 
 REAL_SLEEP = asyncio.sleep

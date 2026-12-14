@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS players (
 
     -- champion mastery
     mastery_score  INTEGER,  -- sum of all champion mastery levels
-    top_champions  TEXT,     -- JSON: [{"name","level","points"}, ...]
+    top_champions  TEXT,     -- JSON: most played in ranked, [{"name","games","wins"}, ...]
 
     -- last RIOT_MATCH_COUNT (default 20) ranked solo games
     recent_games       INTEGER NOT NULL DEFAULT 0,
@@ -52,6 +52,9 @@ CREATE TABLE IF NOT EXISTS players (
     rank_updated   TEXT,     -- ISO timestamp of last Riot fetch
     verified       INTEGER NOT NULL DEFAULT 0,   -- 1 once the owner proved the Riot account with the icon challenge (/verify)
     verified_at    TEXT,
+    discord_name       TEXT,   -- server display name, shown on the website
+    discord_avatar     BLOB,   -- a 64px PNG copy: Discord's own avatar URL would reveal the user id
+    discord_avatar_key TEXT,   -- Discord's hash for that avatar, so it is only downloaded when it changes
     created_at     TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

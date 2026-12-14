@@ -15,7 +15,8 @@ def connect() -> sqlite3.Connection:
     have = {r[1] for r in con.execute("PRAGMA table_info(players)")}
     for col, typ in {"icon_url": "TEXT", "avg_kills": "REAL", "avg_deaths": "REAL", "avg_assists": "REAL", "platform": "TEXT",
                      "secondary_role": "TEXT", "verified": "INTEGER NOT NULL DEFAULT 0", "verified_at": "TEXT",
-                     "rank_queue": "TEXT", "stats_queue": "TEXT", "stats_total": "INTEGER", "stats_synced": "INTEGER"}.items():
+                     "rank_queue": "TEXT", "stats_queue": "TEXT", "stats_total": "INTEGER", "stats_synced": "INTEGER",
+                     "discord_name": "TEXT", "discord_avatar": "BLOB", "discord_avatar_key": "TEXT"}.items():
         if col not in have:
             con.execute(f"ALTER TABLE players ADD COLUMN {col} {typ}")
     return con

@@ -74,7 +74,7 @@ def make_player(n, role, rng, version, used):
     pool = CHAMPS[role]
     champs = []
     for pts, name in zip(sorted((rng.randint(20_000, 650_000) for _ in range(3)), reverse=True), rng.sample(pool, 3)):
-        champs.append({"name": name, "level": 7 if pts > 120_000 else rng.choice([5, 6]), "points": pts})
+        champs.append({"name": name, "games": pts // 4000 + 1, "wins": (pts // 4000 + 1) // 2})
 
     platform = rng.choice(PLATFORMS)
     tag = rng.choice([platform.upper(), f"{rng.randint(0, 9999):04d}"])

@@ -40,12 +40,11 @@ function champStrip(p) {                      // the player's top 3 champions as
   for (const c of p.top_champions.slice(0, 3)) {
     const src = champIcon(c.name), i = src ? img(src, "cs") : el("span", "cs ph", c.name[0]);
     if (src) i.alt = c.name;
-    i.title = `${c.name} · mastery ${c.level}`;
+    i.title = c.games ? `${c.name} · ${c.games} ranked games` : c.name;
     w.append(i);
   }
   return w;
 }
-const compact = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
 // A small check mark for accounts whose owner passed the icon challenge (/verify in Discord).
 function vbadge() {
   return sv("svg", { viewBox: "0 0 16 16", class: "vbadge", role: "img", "aria-label": "Verified account" },
@@ -180,7 +179,16 @@ function stateFromHash() {
 }
 function changed() { shown = PAGE; stateToHash(); render(); }
 
-const haystack = p => [riotId(p), ROLES[p.main_role], ROLES[p.secondary_role], p.tier, ...p.top_champions.map(c => c.name)].filter(Boolean).join(" ").toLowerCase();
+// The owner's Discord name and avatar (served by us, so no Discord id reaches the page). null until the bot has saved them.
+function discordTag(p, cls = "") {
+  if (!p.discord_name) return null;
+  const s = el("span", "disc " + cls);
+  if (p.discord_avatar && p.discord_avatar.startsWith("/avatar/")) { const i = img(p.discord_avatar); i.loading = "lazy"; s.append(i); }
+  s.append(el("span", "", p.discord_name)); s.title = `Discord: ${p.discord_name}`;
+  return s;
+}
+
+const haystack = p => [riotId(p), p.discord_name, ROLES[p.main_role], ROLES[p.secondary_role], p.tier, ...p.top_champions.map(c => c.name)].filter(Boolean).join(" ").toLowerCase();
 const filtering = () => !!($("#q").value.trim() || roleVal || tierDD.value);
 
 function visible() {
@@ -215,7 +223,7 @@ function playerRow(p, i) {
   const nm = el("div", "name", p.game_name); nm.append(el("span", "tag", "#" + p.tag_line));
   if (p.verified) nm.append(vbadge());
   const av = avatar(p), who = el("div", "who"), col = el("div");
-  col.append(nm, el("div", "lvl", `Level ${p.summoner_level ?? "–"}`)); who.append(av, col);
+  col.append(nm, discordTag(p, "lvl") || el("div", "lvl", `Level ${p.summoner_level ?? "–"}`)); who.append(av, col);
 
   const rk = el("div", "rk"), rcol = el("div");
   rcol.append(el("div", "t" + (p.tier ? "" : " muted"), rankText(p.tier, p.division, p.lp)));
@@ -325,7 +333,8 @@ function openDrawer(p) {
   h.append(el("span", "muted", "#" + p.tag_line)); if (p.verified) h.append(vbadge());
   name.append(h, el("div", "muted", `Level ${p.summoner_level ?? "–"}`));
   head.append(avatar(p), name, img(rankIcon(p.tier), "emblem"));
-  d.append(close, head, opggLink(p, "wide", "View on OP.GG ↗"));
+  const dc = discordTag(p);
+  d.append(close, head, ...(dc ? [dc] : []), opggLink(p, "wide", "View on OP.GG ↗"));
 
   d.append(el("h3", "", "Ranked"),
     row("Solo/Duo", rankQueue(p) === "solo" ? `${rankText(p.tier, p.division, p.lp)}${games(p) ? `  ·  ${p.wins}W ${p.losses}L` : ""}` : "Unranked"),
@@ -343,7 +352,7 @@ function openDrawer(p) {
     row("Primary role", p.main_role ? roleImg(p.main_role) : "–"),
     row("Secondary role", p.secondary_role ? roleImg(p.secondary_role) : "–"),
     ...(p.recent_games ? [row("Based on", statsBasis(p))] : []));
-  d.append(el("h3", "", "Top champions · by mastery"));
+  d.append(el("h3", "", "Most played in ranked"));
   if (!p.top_champions.length) d.append(row("None", ""));
   else {
     const grid = el("div", "champs");
@@ -351,8 +360,8 @@ function openDrawer(p) {
       const tile = el("div", "champ"), src = champIcon(c.name);
       let ic;
       if (src) { ic = img(src, "ci"); ic.alt = c.name; } else ic = el("div", "ci ph", c.name[0]);   // unknown/new champion: initial
-      tile.append(ic, el("div", "cn", c.name), el("div", "cm", `Lv ${c.level} · ${compact(c.points)}`));
-      tile.title = `${c.name}: mastery level ${c.level}, ${c.points.toLocaleString()} points`;
+      tile.append(ic, el("div", "cn", c.name), el("div", "cm", `${c.games} games · ${pct(c.wins / c.games)}`));
+      tile.title = `${c.name}: ${c.wins} wins in ${c.games} ranked games`;
       grid.append(tile);
     }
     d.append(grid);
@@ -446,6 +455,7 @@ function openTeam(t) {
     nm.append(el("span", "tag muted", "#" + m.tag_line)); if (m.verified) nm.append(vbadge());
     if (m.is_captain) nm.append(el("span", "cap", "Captain"));
     grow.append(nm, el("div", "lvl muted", rankText(m.tier, m.division, m.lp)));
+    const dt = discordTag(m, "lvl"); if (dt) grow.append(dt);
     if (m.top_champions.length) grow.append(champStrip(m));
     ro.append(laneOf(m) ? roleImg(laneOf(m)) : el("span", "muted", "–"));
     if (m.secondary_role && m.secondary_role !== laneOf(m)) { const s2 = el("span", "ro2"); s2.append(roleImg(m.secondary_role)); ro.append(s2); }

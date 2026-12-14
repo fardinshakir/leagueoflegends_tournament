@@ -50,7 +50,7 @@ SECURITY_HEADERS = {
 PLAYER_FIELDS = """game_name tag_line summoner_level icon_url platform tier division lp wins losses win_rate rank_queue stats_queue stats_total stats_synced
     flex_tier flex_division flex_lp flex_wins flex_losses mastery_score top_champions recent_games recent_win_rate
     avg_kda avg_kills avg_deaths avg_assists avg_cs_per_min avg_vision_per_min main_role secondary_role
-    verified verified_at rank_updated created_at""".split()
+    verified verified_at rank_updated created_at discord_name""".split()
 MATCH_FIELDS = "id round slot team_a team_b seed_a seed_b best_of winner status scheduled_at".split()
 
 _SALT = os.environ.get("WEB_ID_SALT") or secrets.token_hex(16)
@@ -89,7 +89,20 @@ def _player(row):
     out.update({k: row[k] for k in PLAYER_FIELDS if k in row})
     out["top_champions"] = _json(row.get("top_champions"), [])
     out["verified"] = bool(row.get("verified"))
+    out["discord_avatar"] = f"/avatar/{out['id']}" if row.get("has_avatar") else None
     return out
+
+
+HAS_AVATAR = "discord_avatar IS NOT NULL AS has_avatar"       # the image itself is served separately, never inside the JSON
+
+
+def avatar(pid):
+    """The stored PNG of the verified player with this opaque id, or None."""
+    for r in query("SELECT discord_id FROM players WHERE verified = 1 AND discord_avatar IS NOT NULL"):
+        if public_id(r["discord_id"]) == pid:
+            found = query("SELECT discord_avatar FROM players WHERE discord_id = ?", (r["discord_id"],))
+            return found[0]["discord_avatar"] if found else None
+    return None
 
 
 def _json(text, default):
@@ -100,7 +113,7 @@ def _json(text, default):
 
 
 def players():
-    return [_player(r) for r in query(f"SELECT discord_id, {', '.join(PLAYER_FIELDS)} FROM players WHERE verified = 1")]
+    return [_player(r) for r in query(f"SELECT discord_id, {', '.join(PLAYER_FIELDS)}, {HAS_AVATAR} FROM players WHERE verified = 1")]
 
 
 def teams():
@@ -108,7 +121,7 @@ def teams():
     result = []
     for t in query("SELECT id, name FROM teams ORDER BY name COLLATE NOCASE"):
         members = query(
-            f"SELECT p.discord_id, {', '.join('p.' + f for f in PLAYER_FIELDS)}, m.slot, m.is_captain FROM team_members m "
+            f"SELECT p.discord_id, {', '.join('p.' + f for f in PLAYER_FIELDS)}, p.{HAS_AVATAR}, m.slot, m.is_captain FROM team_members m "
             "JOIN players p ON p.discord_id = m.discord_id WHERE m.team_id = ? AND p.verified = 1 ORDER BY m.is_captain DESC, p.game_name COLLATE NOCASE", (t["id"],))
         t["members"] = [{**_player(r), "slot": r["slot"], "is_captain": r["is_captain"]} for r in members]
         result.append(t)
@@ -178,6 +191,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path.startswith("/assets/") and _asset(path):
                 f, ctype = _asset(path)
                 self._send(200, f.read_bytes(), ctype, "public, max-age=86400", send_body)
+            elif path.startswith("/avatar/") and (png := avatar(path[len("/avatar/"):])):
+                self._send(200, png, "image/png", "public, max-age=3600", send_body)
             elif path == "/robots.txt":
                 self._send(200, ROBOTS, "text/plain; charset=utf-8", "public, max-age=86400", send_body)
             elif path == "/healthz":
