@@ -62,8 +62,8 @@ def recompute(db, puuid, queue_name, total):
 
 
 class Syncer:
-    def __init__(self, db, per_2min=50, sleep=asyncio.sleep, log=print):
-        self.db, self.sleep, self.log = db, sleep, log
+    def __init__(self, db, per_2min=50, sleep=asyncio.sleep, log=print, report=print):
+        self.db, self.sleep, self.log, self.report = db, sleep, log, report
         self.delay = 120 / max(1, per_2min)          # seconds between Riot calls (the dev key allows 100 per 2 minutes in total)
         self.queue, self.queued = asyncio.Queue(), set()
 
@@ -91,10 +91,10 @@ class Syncer:
             try:
                 await self.sync_one(puuid)
             except riot.RiotError as e:
-                self.log(f"[sync] stopped for now: {e}")
+                self.report(f"[sync] stopped for now: {e}")
                 await self.sleep(60)                                   # e.g. an expired key: don't hammer
             except Exception:
-                traceback.print_exc()
+                self.report(traceback.format_exc())
             finally:
                 self.queued.discard(puuid)
 

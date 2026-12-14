@@ -115,6 +115,46 @@ async def verify_checks():
     top = bot["json"].loads(bot["set_top_champions"](db, "p9"))
     assert top == [{"name": "Wukong", "games": 2, "wins": 1}, {"name": "Ahri", "games": 1, "wins": 1}], top
 
+    # /info on an unregistered Riot ID: the owner gets a live card, everyone else doesn't, nothing is saved
+    owner = [False]
+
+    async def is_owner(user):
+        return owner[0]
+
+    async def live(riot_id=None, puuid=None):
+        return {"game_name": "Zed", "_rows": [{**game, "champion": "Ahri", "win": 1}]}
+
+    async def defer(**_):
+        pass
+
+    bot["bot"].is_owner = is_owner
+    bot.update(fetch_player=live, build_embed=lambda p: p["top_champions"])
+    sent = []
+
+    async def answer(text=None, embed=None, **_):
+        sent.append(text or embed)
+
+    who = types.SimpleNamespace(author=ctx.author, respond=answer, defer=defer)
+    before = db.execute("SELECT count(*) FROM players").fetchone()[0]
+    await bot["info"].callback(who, None, "Zed#NA1")
+    owner[0] = True
+    await bot["info"].callback(who, None, "Zed#NA1")
+    assert "isn't registered" in sent[0] and "Ahri" in sent[1], sent
+    assert db.execute("SELECT count(*) FROM players").fetchone()[0] == before
+
+    # errors reach the owner's DMs, and a repeating one is sent once
+    dms = []
+
+    async def dm_owner(text):
+        dms.append(text)
+
+    bot["dm_owner"] = dm_owner
+    bot["alerted"].clear()
+    for _ in range(3):
+        bot["report"]("Riot API key invalid or expired.")
+    await REAL_SLEEP(0.05)
+    assert dms == ["Riot API key invalid or expired."], dms
+
 
 REAL_SLEEP = asyncio.sleep
 

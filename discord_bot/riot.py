@@ -146,6 +146,7 @@ class Limiter:
 
 
 LIMITER = Limiter(LIMITS)
+ALERT = None        # the bot sets this, to hear about a bad API key
 
 
 async def _get(s, url, optional=False):
@@ -166,6 +167,8 @@ async def _get(s, url, optional=False):
                 raise err
             if r.status in (401, 403):
                 print(f"Riot {r.status} on {url.split('.api.riotgames.com')[1].split('?')[0]}")  # path only, never the key
+                if ALERT:
+                    ALERT("Riot API key invalid or expired.")
                 raise RiotError("Riot API key invalid or expired.")
             raise RiotError(f"Riot API error {r.status}.")
 

@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import time
 import traceback
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,7 @@ sys.path.append(str(Path(__file__).parent.parent))  # so `database` is importabl
 import riot  # noqa: E402
 from database.db import connect  # noqa: E402
 from riot import RiotError, fetch_icon, fetch_player, icon_url, lookup_icon, resolve_account  # noqa: E402
-from sync import Syncer, set_top_champions, store_rows  # noqa: E402
+from sync import Syncer, champion_names, set_top_champions, store_rows  # noqa: E402
 from teams import assign_lanes, rank_name, rank_value, team_average  # noqa: E402
 
 bot = discord.Bot(debug_guilds=[int(os.environ["GUILD_ID"])])
@@ -36,10 +37,45 @@ def log(msg, **_):
     print(f"{datetime.now():%H:%M:%S} {msg}", flush=True)
 
 
+# ---- errors also go to the bot owner's DMs ----
+ALERT_EVERY = 3600          # the same error is sent once an hour at most
+ALERT_MAX = 10              # and never more than this many DMs an hour in total
+alerted = {}                # error's last line -> when it was last sent
+alert_tasks = set()         # asyncio only keeps weak references to tasks
+
+
+async def dm_owner(text):
+    try:
+        app = await bot.application_info()
+        owner = await bot.fetch_user(app.team.owner_id) if app.team else app.owner
+        await owner.send(f"Bot error:\n```\n{text[-1800:]}\n```")
+    except Exception as e:                                  # DMs closed, Discord down: the console still has it
+        log(f"[alert] couldn't DM the owner: {e}")
+
+
+def report(what):
+    """Log an error and tell the owner."""
+    log(what)
+    now, key = time.time(), what.strip().splitlines()[-1][:200]
+    recent = [k for k, when in alerted.items() if now - when < ALERT_EVERY]
+    if key in recent or len(recent) >= ALERT_MAX:
+        return
+    try:
+        task = asyncio.get_running_loop().create_task(dm_owner(what))
+    except RuntimeError:                                    # not connected yet
+        return
+    alerted[key] = now
+    alert_tasks.add(task)
+    task.add_done_callback(alert_tasks.discard)
+
+
+riot.ALERT = report                                         # an expired API key is reported from inside riot.py
+
+
 # ---- the rest of a player's match history is analysed in the background (see sync.py) ----
 # Riot allows ~100 calls per 2 minutes on a development key; the worker uses SYNC_CALLS_PER_2MIN of them (leaving the rest for commands).
 # With a production key, raise it. Every game is one call: 600 games at 50 per 2 minutes is about 24 minutes, once; after that only new games.
-syncer = Syncer(db, per_2min=int(os.getenv("SYNC_CALLS_PER_2MIN", "50")), log=log)
+syncer = Syncer(db, per_2min=int(os.getenv("SYNC_CALLS_PER_2MIN", "50")), log=log, report=report)
 
 
 @tasks.loop(hours=6)
@@ -167,8 +203,8 @@ async def grant_roles(ctx):
         if take is not None and take in member.roles:
             await member.remove_roles(take, reason="Riot account verified")
     except (discord.Forbidden, discord.HTTPException) as e:
-        log(f"[roles] couldn't update roles for {member.display_name} ({e}). The bot needs Manage Roles, and its own role must be above "
-              f"{give.name if give else VERIFIED_ROLE!r} and {take.name if take else UNVERIFIED_ROLE!r} in the role list.", flush=True)
+        report(f"[roles] couldn't update roles for {member.display_name} ({e}). The bot needs Manage Roles, and its own role must be above "
+               f"{give.name if give else VERIFIED_ROLE!r} and {take.name if take else UNVERIFIED_ROLE!r} in the role list.")
         return "failed"
     return status
 
@@ -237,6 +273,26 @@ async def on_ready():
             print(f"Backfilled icon/server for {r['puuid'][:8]}…")
         except Exception as e:  # e.g. expired API key: leave the row, /update still fixes it
             print(f"Backfill skipped: {e}")
+
+
+@bot.event
+async def on_application_command_error(ctx, error):          # anything a command didn't handle itself
+    report(f"[/{ctx.command.qualified_name}]\n" + "".join(traceback.format_exception(error)))
+    try:
+        await ctx.respond("Something went wrong. The bot owner has been told.", ephemeral=True)
+    except discord.HTTPException:
+        pass
+
+
+@bot.event
+async def on_error(event, *args, **kwargs):
+    report(f"[{event}]\n{traceback.format_exc()}")
+
+
+@sweep_loop.error
+@refresh_loop.error
+async def loop_failed(error):
+    report("[background loop]\n" + "".join(traceback.format_exception(error)))
 
 
 @bot.slash_command(description="Check the bot is alive")
@@ -337,7 +393,7 @@ async def register(ctx: discord.ApplicationContext, riot_id: discord.Option(str,
     except RiotError as e:
         return await ctx.respond(str(e))
     except Exception:
-        traceback.print_exc()
+        report(traceback.format_exc())
         return await ctx.respond("Something went wrong talking to Riot. Try again in a minute.")
     owner = db.execute("SELECT discord_id, verified FROM players WHERE puuid = ?", (acct["puuid"],)).fetchone()
     if owner and owner["verified"]:
@@ -396,7 +452,7 @@ async def unregister(ctx: discord.ApplicationContext, user: discord.Option(disco
             if give is not None and give not in member.roles:
                 await member.add_roles(give, reason="Unregistered")
         except (discord.Forbidden, discord.HTTPException) as e:
-            log(f"[roles] couldn't update roles for {member.display_name} on unregister ({e})", flush=True)
+            report(f"[roles] couldn't update roles for {member.display_name} on unregister ({e})")
     log(f"[unregister] {member.display_name} by {ctx.author.display_name}", flush=True)
     await ctx.respond(f"Unlinked {row['game_name']}#{row['tag_line']} from {user.mention}." if row else f"Cancelled {user.mention}'s pending registration.")
 
@@ -424,6 +480,8 @@ async def info(ctx: discord.ApplicationContext,
             "SELECT * FROM players WHERE verified = 1 AND lower(game_name) = lower(?) AND (? = '' OR lower(tag_line) = lower(?))",
             (name, tag, tag)).fetchall()                         # (an unverified account doesn't exist as far as anyone else can tell)
         if not rows:
+            if await bot.is_owner(ctx.author):                   # the owner may look anyone up, straight from Riot
+                return await show_unregistered(ctx, riot_id.strip())
             return await ctx.respond(f"**{riot_id}** isn't registered.", ephemeral=True)
         if len(rows) > 1:
             return await ctx.respond(f"Several players are named **{name}**. Include the tag, like `{name}#TAG`.",
@@ -441,6 +499,24 @@ async def info(ctx: discord.ApplicationContext,
     await ctx.respond(embed=build_embed(dict(row)))
 
 
+async def show_unregistered(ctx, riot_id):
+    """A live card for an account that isn't registered. Private, and nothing is saved."""
+    await ctx.defer(ephemeral=True)
+    try:
+        p = await fetch_player(riot_id)
+    except RiotError as e:
+        return await ctx.respond(str(e), ephemeral=True)
+    except Exception:
+        report(traceback.format_exc())
+        return await ctx.respond("Something went wrong talking to Riot. Try again in a minute.", ephemeral=True)
+    ranked = [r for r in p.pop("_rows") if r["queue"] in (420, 440) and r["duration"] >= 300 and r["champion"]]
+    p["top_champions"] = json.dumps([
+        {"name": champion_names().get(c.lower(), c), "games": n, "wins": sum(r["win"] for r in ranked if r["champion"] == c)}
+        for c, n in Counter(r["champion"] for r in ranked).most_common(3)])
+    p["stats_total"] = None                                    # no background sync for them: label it "last N games"
+    await ctx.respond(embed=build_embed(p), ephemeral=True)
+
+
 async def save_and_post(ctx, riot_id=None, puuid=None, verified=False):
     """The full stats pull for /update: save the player and post their card."""
     try:
@@ -452,7 +528,7 @@ async def save_and_post(ctx, riot_id=None, puuid=None, verified=False):
         await ctx.respond("That Riot account is already registered by another Discord user.")
         return False
     except Exception:  # network error, unexpected Riot payload, etc: log it, never leave the user hanging
-        traceback.print_exc()
+        report(traceback.format_exc())
         await ctx.respond("Something went wrong talking to Riot. Try again in a minute.")
         return False
 
@@ -511,7 +587,7 @@ async def profile_worker():
                 continue
             p = save_player(uid, data)
         except Exception as e:                                 # expired key, network...: keep them in line
-            log(f"[profile] couldn't pull stats ({e}); will retry")
+            report(f"[profile] couldn't pull stats ({e}); will retry")
             profile_queue.put_nowait((uid, puuid, ctx))
             await asyncio.sleep(60)
             continue
@@ -570,7 +646,7 @@ async def auto_verify_worker():
         try:
             await auto_check()
         except Exception as e:                                    # expired key, left the server, DMs closed...
-            log(f"[auto-verify] {e}")
+            report(f"[auto-verify] {e}")
 
 
 async def advance(ctx, reg, icon_now, platform):
@@ -627,7 +703,7 @@ async def verify(ctx: discord.ApplicationContext):
     except RiotError as e:
         return await ctx.respond(str(e))
     except Exception:
-        traceback.print_exc()
+        report(traceback.format_exc())
         return await ctx.respond("Something went wrong talking to Riot. Try again in a minute.")
     await advance(ctx, reg, icon_now, platform)
 
