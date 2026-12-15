@@ -165,7 +165,6 @@ td.tn2 .sub2 { font-weight:400; font-size:12px; color:var(--muted); }
 .slotc { display:flex; align-items:center; gap:7px; min-width:0; }
 .slotc img.em { width:20px; height:20px; } .slotc .pnm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:130px; }
 .slotc.none { color:var(--faint); }
-.cap { margin-left:5px; font-size:10px; font-weight:700; padding:0 4px; border:1px solid var(--line); border-radius:3px; color:var(--muted); vertical-align:1px; }
 .th-role { display:flex; align-items:center; gap:6px; } .th-role img { width:16px; height:16px; opacity:.8; }
 .disc { display:flex; align-items:center; gap:6px; color:var(--muted); } .disc img { width:16px; height:16px; border-radius:50%; flex:none; }
 .vbadge { width:14px; height:14px; margin-left:5px; vertical-align:-2px; flex:none; }

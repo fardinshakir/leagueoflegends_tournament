@@ -69,7 +69,6 @@ CREATE TABLE IF NOT EXISTS team_members (
     team_id    INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
     discord_id INTEGER NOT NULL UNIQUE REFERENCES players(discord_id) ON DELETE CASCADE,
     slot       TEXT,                      -- assigned lane on this team (TOP/JUNGLE/MIDDLE/BOTTOM/UTILITY), NULL = unassigned
-    is_captain INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (team_id, discord_id)
 );
 

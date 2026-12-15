@@ -156,7 +156,7 @@ async def verify_checks():
     db.execute("INSERT INTO players (discord_id, puuid, game_name, tag_line) VALUES (50, 'p50', 'Cy', 'NA1')")
     for tid, team_name in ((1, "Reds"), (2, "Blues")):
         db.execute("INSERT INTO teams (id, name) VALUES (?, ?)", (tid, team_name))
-    db.execute("INSERT INTO team_members (team_id, discord_id, slot, is_captain) VALUES (1, 50, 'TOP', 1)")
+    db.execute("INSERT INTO team_members (team_id, discord_id, slot) VALUES (1, 50, 'TOP')")
     db.execute("INSERT INTO matches (round, slot, team_a, best_of) VALUES (1, 0, 2, 1)")
     db.commit()
     sent.clear()
@@ -167,6 +167,22 @@ async def verify_checks():
     await bot["team_remove"].callback(who, "Blues")
     assert "Only" in sent[0] and "Removed **Reds**" in sent[1] and "in the bracket" in sent[2], sent
     assert db.execute("SELECT count(*) FROM team_members").fetchone()[0] == 0
+
+    # /team create: each option is a role, so players land in the lane they were picked for
+    for uid in range(61, 66):
+        db.execute("INSERT INTO players (discord_id, puuid, game_name, tag_line, verified, summoner_level) VALUES (?, ?, ?, 'NA1', 1, 30)",
+                   (uid, f"p{uid}", f"n{uid}"))
+    db.commit()
+
+    async def quiet(*_, **__):
+        pass
+
+    maker = types.SimpleNamespace(author=types.SimpleNamespace(id=65, mention="@e", display_name="e"), defer=quiet,
+                                  respond=quiet, delete=quiet, channel=types.SimpleNamespace(send=quiet))
+    await bot["team_create"].callback(maker, "Greens", *[types.SimpleNamespace(id=u, mention=str(u)) for u in (65, 64, 63, 62, 61)])
+    slots = dict(db.execute("SELECT discord_id, slot FROM team_members"))
+    assert slots == {65: "TOP", 64: "JUNGLE", 63: "MIDDLE", 62: "BOTTOM", 61: "UTILITY"}, slots
+    assert [o.name for o in bot["team_create"].options] == ["name", "top", "jungle", "mid", "bot", "support"]
 
     # a channel the bot can't write in: the card stays in the private reply, which must not be deleted
     posted = []

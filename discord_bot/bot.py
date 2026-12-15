@@ -22,7 +22,7 @@ import riot  # noqa: E402
 from database.db import connect  # noqa: E402
 from riot import RiotError, fetch_icon, fetch_player, icon_url, lookup_icon, resolve_account  # noqa: E402
 from sync import Syncer, champion_names, set_top_champions, store_rows  # noqa: E402
-from teams import assign_lanes, rank_name, rank_value, team_average  # noqa: E402
+from teams import LANES, rank_name, rank_value, team_average  # noqa: E402
 
 bot = discord.Bot(debug_guilds=[int(os.environ["GUILD_ID"])])
 
@@ -776,7 +776,7 @@ def pool_average():
     return sum(vals) / len(vals) if vals else None
 
 
-def team_embed(name, lanes, captain_id, creator, pool):
+def team_embed(name, lanes, creator, pool):
     members = [p for _, p in lanes]
     avg, unranked = team_average(members, pool), sum(1 for p in members if not p["tier"])
     avg_name = rank_name(avg) if avg is not None else "Unranked"
@@ -789,36 +789,33 @@ def team_embed(name, lanes, captain_id, creator, pool):
     for lane, p in lanes:
         note = "" if lane in (p["main_role"], p["secondary_role"]) else (" · off-role" if p["main_role"] else " · no role data")
         embed.add_field(name=ROLES[lane],
-                        value=f"**{p['game_name']}#{p['tag_line']}**{' (captain)' if p['discord_id'] == captain_id else ''}\n"
+                        value=f"**{p['game_name']}#{p['tag_line']}**\n"
                               f"{rank_text(p['tier'], p['division'], p['lp'])}{note}")
-    captain = next(p for p in members if p["discord_id"] == captain_id)
-    if captain["icon_url"]:
-        embed.set_thumbnail(url=captain["icon_url"])
     embed.set_footer(text=f"Created by {creator.display_name}")
     return embed
 
 
-def player_option(n):
-    return discord.Option(discord.Member, f"Player {n} (a Discord user)")
+def player_option(role, **kw):
+    return discord.Option(discord.Member, f"{role} player (a Discord user)", **kw)
 
 
 @team.command(name="create", description="Create a team of 5 registered players")
 async def team_create(ctx: discord.ApplicationContext, name: discord.Option(str, "Team name"),
-                      player1: player_option(1), player2: player_option(2), player3: player_option(3),
-                      player4: player_option(4), player5: player_option(5)):
+                      top: player_option("Top"), jungle: player_option("Jungle"), mid: player_option("Mid"),
+                      adc: player_option("Bot", name="bot"), support: player_option("Support")):
     await ctx.defer(ephemeral=True)          # private until it has worked, so every error below stays private
     name = " ".join(name.split())
     if not 2 <= len(name) <= 32:
         return await ctx.respond("Team names must be 2 to 32 characters.")
 
     members, missing, unverified, loading = [], [], [], []
-    for user in (player1, player2, player3, player4, player5):
+    for user in (top, jungle, mid, adc, support):       # same order as LANES
         row = db.execute("SELECT * FROM players WHERE discord_id = ?", (user.id,)).fetchone()
         if row is None:
             missing.append(user.mention)
         elif not row["verified"]:
             unverified.append(user.mention)
-        elif row["summoner_level"] is None:              # lanes come from their stats, so wait for those
+        elif row["summoner_level"] is None:              # rank and roles come from their stats, so wait for those
             loading.append(user.mention)
         else:
             members.append(dict(row))
@@ -844,19 +841,16 @@ async def team_create(ctx: discord.ApplicationContext, name: discord.Option(str,
     if db.execute("SELECT 1 FROM teams WHERE name = ? COLLATE NOCASE", (name,)).fetchone():
         return await ctx.respond(f"A team called **{name}** already exists. Pick another name.")
 
-    lanes = assign_lanes(members)
-    # the captain is whoever ran the command if they're on the team, otherwise the highest-ranked player
-    captain = ctx.author.id if ctx.author.id in ids else max(
-        members, key=lambda m: -1 if rank_value(m) is None else rank_value(m))["discord_id"]
+    lanes = list(zip(LANES, members))
     try:
         with db:                              # one transaction: the team and all five members, or nothing
             tid = db.execute("INSERT INTO teams (name) VALUES (?)", (name,)).lastrowid
-            db.executemany("INSERT INTO team_members (team_id, discord_id, slot, is_captain) VALUES (?, ?, ?, ?)",
-                           [(tid, p["discord_id"], lane, int(p["discord_id"] == captain)) for lane, p in lanes])
+            db.executemany("INSERT INTO team_members (team_id, discord_id, slot) VALUES (?, ?, ?)",
+                           [(tid, p["discord_id"], lane) for lane, p in lanes])
     except sqlite3.IntegrityError:
         return await ctx.respond("Couldn't create the team: one of the players joined another team a moment ago. Try again.")
 
-    if await post_public(ctx, team_embed(name, lanes, captain, ctx.author, pool_average())):
+    if await post_public(ctx, team_embed(name, lanes, ctx.author, pool_average())):
         await ctx.delete()                    # drop the private placeholder
 
 

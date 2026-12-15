@@ -453,7 +453,6 @@ function openTeam(t) {
   for (const m of byLane(t.members)) {
     const r = el("button", "mrow"), grow = el("div", "grow"), nm = el("div", "nm", m.game_name), ro = el("div", "ro");
     nm.append(el("span", "tag muted", "#" + m.tag_line)); if (m.verified) nm.append(vbadge());
-    if (m.is_captain) nm.append(el("span", "cap", "Captain"));
     grow.append(nm, el("div", "lvl muted", rankText(m.tier, m.division, m.lp)));
     const dt = discordTag(m, "lvl"); if (dt) grow.append(dt);
     if (m.top_champions.length) grow.append(champStrip(m));
@@ -488,7 +487,6 @@ function renderTeams() {
     const td = el("td", hide ? "hide-sm" : ""), c = el("div", "slotc" + (m ? "" : " none"));
     if (!m) { c.textContent = "–"; td.append(c); return td; }
     const col = el("div"), nm = el("div", "pnm", m.game_name);
-    if (m.is_captain) { const k = el("span", "cap", "C"); k.title = "Captain"; nm.append(k); }
     col.append(nm, el("div", "lvl muted", rankShort(m.tier, m.division)));
     c.append(img(rankIcon(m.tier), "em"), col); td.append(c); td.title = riotId(m);
     td.onclick = e => { e.stopPropagation(); openDrawer(m); };

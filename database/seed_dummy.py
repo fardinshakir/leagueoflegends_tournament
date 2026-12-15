@@ -165,9 +165,8 @@ def main():
                      "strength": sum(rank_value(p["tier"], p["division"], p["lp"]) if p["tier"] else 0 for _, p in members) / TEAM_SIZE,
                      "members": [{"discord_id": p["discord_id"], "lane": lane,
                                   "champions": [c["name"] for c in json.loads(p["top_champions"])]} for lane, p in members]})
-        captain = max(members, key=lambda m: m[1]["assigned_score"] or -1)[1]["discord_id"]
-        con.executemany("INSERT INTO team_members (team_id, discord_id, slot, is_captain) VALUES (?, ?, ?, ?)",
-                        [(tid, p["discord_id"], lane, int(p["discord_id"] == captain)) for lane, p in members])
+        con.executemany("INSERT INTO team_members (team_id, discord_id, slot) VALUES (?, ?, ?)",
+                        [(tid, p["discord_id"], lane) for lane, p in members])
 
     # A finished 16-team single-elimination tournament among the strongest teams, seeded by average rank.
     seeded = sorted(info, key=lambda t: (-t["strength"], t["name"]))[:16]
