@@ -1,6 +1,6 @@
-// Sets the theme before the page paints: the saved choice, otherwise dark.
+// Sets the theme before the page paints: the saved choice, otherwise the operating system's setting.
 (function () {
-  var theme = "dark";
-  try { theme = localStorage.getItem("theme") || "dark"; } catch (e) {}
+  var theme = "light";
+  try { theme = localStorage.getItem("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); } catch (e) {}
   document.documentElement.dataset.theme = theme;
 })();

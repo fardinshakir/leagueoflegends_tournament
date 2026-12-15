@@ -9,6 +9,8 @@ const img = (src, cls = "") => { const i = el("img", "i " + cls); i.src = src; i
 
 const ROLES = { TOP: "Top", JUNGLE: "Jungle", MIDDLE: "Mid", BOTTOM: "Bot", UTILITY: "Support" };
 const TIERS = ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER", "GRANDMASTER", "CHALLENGER"];
+const TIER_COLOR = { iron: "#8a8f98", bronze: "#c0733f", silver: "#8e9bab", gold: "#d4a017", platinum: "#1fa7a0", emerald: "#1faa59",
+  diamond: "#4f7df3", master: "#a855f7", grandmaster: "#ef4444", challenger: "#f5b83d", unranked: "#94a3b8" };
 const DIV = { IV: 0, III: 1, II: 2, I: 3 };
 const title = s => s[0].toUpperCase() + s.slice(1).toLowerCase();
 const riotId = p => `${p.game_name}#${p.tag_line}`;
@@ -919,21 +921,29 @@ function openMatch(m, startTab = 0) {
 let siteName = "Tournament", siteInfo = {}, lastLoad = 0;
 const goto = h => { location.hash = h; };
 
-// A plain table: heads, then rows as [cells, onclick]. A cell is text or a node.
-function wikiTable(heads, rows) {
-  const t = el("table"), thead = el("thead"), hr = el("tr"), body = el("tbody");
-  heads.forEach(h => hr.append(el("th", "", h))); thead.append(hr);
-  for (const [cells, onclick] of rows) {
-    const tr = el("tr");
-    cells.forEach(c => { const td = el("td"); td.append(c); tr.append(td); });
-    if (onclick) {
-      tr.tabIndex = 0; tr.onclick = onclick;
-      tr.onkeydown = e => { if (e.key === "Enter") onclick(); };
-    }
-    body.append(tr);
-  }
-  t.append(thead, body);
-  const s = el("div", "scroll"); s.append(t); return s;
+function box(...kids) { const b = el("div", "box"); b.append(...kids); return b; }
+function section(title, node, linkText, href) {
+  const s = el("section"), h = el("h2", "sec", title);
+  if (href) { const a = el("a", "", linkText); a.href = href; h.append(a); }
+  s.append(h, node); return s;
+}
+function matchRow(m, R) {
+  const b = el("button", "mrow2"), done = m.winner != null, [sa, sb] = seriesScore(m), ta = teamById(m.team_a), tb = teamById(m.team_b);
+  const side = (t, id, cls) => { const d = el("span", `tm ${cls}${done ? (m.winner === id ? " win" : " lose") : ""}`); d.append(...(cls === "a" ? [mono(t), el("span", "nm", t ? t.name : "TBD")] : [el("span", "nm", t ? t.name : "TBD"), mono(t)])); return d; };
+  b.append(el("span", "rd", roundLabel(m.round, R)), side(ta, m.team_a, "a"), el("span", "sc" + (m.games.length ? "" : " tbp"), m.games.length ? `${sa} – ${sb}` : "vs"), side(tb, m.team_b, "b"));
+  b.onclick = () => goto(`#bracket/${m.round}-${m.slot}`);
+  return b;
+}
+function leadRow(i, name, rank, icon, onclick) {
+  const b = el("button", "lead"), r = el("span", "rt");
+  r.append(el("span", "", rank), img(icon));
+  b.append(el("span", "ix", String(i + 1)), el("span", "nm", name), r); b.onclick = onclick; return b;
+}
+function distRow(label, icon, n, max, color) {
+  const r = el("div", "drow2"), lb = el("span", "lb"), bar = el("div", "bar3"), fill = el("div");
+  if (icon) lb.append(img(icon)); lb.append(el("span", "", label));
+  fill.style.width = `${n / (max || 1) * 100}%`; fill.style.background = color; bar.append(fill);
+  r.append(lb, bar, el("span", "ct", String(n))); return r;
 }
 
 function renderOverview() {
@@ -941,53 +951,57 @@ function renderOverview() {
   const R = bracket.length ? totalRounds() : 0, played = bracket.filter(m => m.winner != null);
   const final = R ? bracket.find(m => m.round === R && m.slot === 0) : null, champ = final && final.winner != null ? teamById(final.winner) : null;
   const next = bracket.filter(m => m.winner == null && m.team_a != null && m.team_b != null);
-  const fill = poolAvg(), add = (...n) => v.append(...n), h2 = text => add(el("h2", "wiki", text));
+  const fill = poolAvg();
 
-  add(el("h1", "title", siteName), el("p", "", "A League of Legends tournament. Sign up in Discord; players and teams appear here on their own."));
+  const head = el("div", "page-head"); head.append(el("h1", "", siteName), el("p", "sub", [siteInfo.date, siteInfo.format].filter(Boolean).join(" · "))); v.append(head);
+  const st = el("p", "status"), pill = el("span", "pill", !bracket.length ? "Registration" : champ ? "Complete" : "In progress");
+  if (champ) pill.classList.add("done");
+  st.append(pill, el("span", "muted", !bracket.length ? "No bracket yet. Players and teams are still signing up."
+    : champ ? `${champ.name} won the tournament.`
+    : `${next.length ? roundLabel(Math.min(...next.map(m => m.round)), R) : "Waiting for the next round"} · ${played.length} of ${bracket.length} matches played`));
+  v.append(st);
 
-  const info = el("table", "info"), row = (k, val) => { const tr = el("tr"), td = el("td"); td.append(val); tr.append(el("th", "", k), td); info.append(tr); };
-  row("Status", !bracket.length ? "Sign-ups open" : champ ? `Finished. Winner: ${champ.name}`
-    : `In progress${next.length ? `, ${roundLabel(Math.min(...next.map(m => m.round)), R).toLowerCase()}` : ""}`);
-  if (siteInfo.date) row("Date", siteInfo.date);
-  if (siteInfo.format) row("Format", siteInfo.format);
-  row("Players", String(players.length));
-  row("Teams", String(teams.length));
-  if (bracket.length) row("Matches played", `${played.length} of ${bracket.length}`);
-  row("Average rank", avgText(fill));
-  add(info);
+  const stats = el("div", "stats"), stat = (k, val, icon) => {
+    const s = el("div", "stat"), n = el("div", "v"); if (icon) n.append(img(icon)); n.append(el("span", "", val)); s.append(el("div", "k", k), n); stats.append(s);
+  };
+  stat("Players", String(players.length)); stat("Teams", String(teams.length));
+  if (bracket.length) stat("Matches played", `${played.length} / ${bracket.length}`);
+  const pa = fill == null ? null : rankFromValue(fill).tier;
+  stat("Average rank", avgText(fill), pa ? rankIcon(pa) : null);
+  v.append(stats);
 
   if (!bracket.length) {
-    h2("How to join");
-    const ol = el("ol");
+    const ol = el("ol", "box join");
     ["In our Discord server, run /register with your Riot ID (Name#TAG).",
      "Set your League profile icon to the one the bot shows you. It checks by itself, which can take a few minutes.",
      "Once five of you are verified, one of you runs /team create."].forEach(t => ol.append(el("li", "", t)));
-    add(ol);
-  } else {
-    h2("Matches");
-    const order = [...next.sort((a, b) => a.round - b.round || a.slot - b.slot), ...[...played].sort((a, b) => b.round - a.round || a.slot - b.slot)];
-    const name = (id, winner) => { const t = teamById(id), n = t ? t.name : "TBD"; return id != null && id === winner ? el("b", "", n) : n; };
-    add(wikiTable(["Round", "Team", "Score", "Team"], order.map(m => {
-      const [sa, sb] = seriesScore(m);
-      return [[roundLabel(m.round, R), name(m.team_a, m.winner), m.games.length ? `${sa} – ${sb}` : "vs", name(m.team_b, m.winner)], () => goto(`#bracket/${m.round}-${m.slot}`)];
-    })));
+    v.append(section("How to join", ol));
   }
 
+  const cols = el("div", "cols"), left = el("div", "col"), right = el("div", "col");
+  if (bracket.length) {
+    const soon = next.sort((a, b) => a.round - b.round || a.slot - b.slot).slice(0, 4);
+    const done = played.sort((a, b) => b.round - a.round || b.slot - a.slot).slice(0, 4);
+    if (soon.length) left.append(section("Up next", box(...soon.map(m => matchRow(m, R))), "Bracket", "#bracket"));
+    if (done.length) left.append(section("Latest results", box(...done.map(m => matchRow(m, R))), soon.length ? "" : "Bracket", soon.length ? "" : "#bracket"));
+  }
   if (teams.length) {
-    h2("Teams");
-    const sorted = [...teams].sort((a, b) => (teamStats(b, fill).avg ?? -1) - (teamStats(a, fill).avg ?? -1));
-    add(wikiTable(["Team", "Average rank", "Roster"], sorted.map(t =>
-      [[t.name, avgText(teamStats(t, fill).avg), byLane(t.members).map(m => m.game_name).join(", ")], () => openTeam(t)])));
+    const top = [...teams].sort((a, b) => (teamStats(b, fill).avg ?? -1) - (teamStats(a, fill).avg ?? -1)).slice(0, 5);
+    left.append(section("Strongest teams", box(...top.map((t, i) => { const s = teamStats(t, fill); return leadRow(i, t.name, avgText(s.avg), rankIcon(avgTier(s)), () => openTeam(t)); })), "All teams", "#teams"));
   }
+  if (!left.children.length) left.append(el("div", "empty", "Matches and teams will show here once they exist."));
 
-  h2("Participants");
-  if (!players.length) return add(el("p", "muted", "Nobody has signed up yet."));
-  const value = p => rankValue(p.tier, p.division, p.lp) ?? -1, ranked = [...players].sort((a, b) => value(b) - value(a)), limit = 30;
-  add(wikiTable(["#", "Player", "Discord", "Rank", "Main role"], ranked.slice(0, limit).map((p, i) => {
-    const rk = el("div", "rk"); rk.append(img(rankIcon(p.tier)), el("span", "", rankText(p.tier, p.division, p.lp)));
-    return [[String(i + 1), riotId(p), discordTag(p) || "–", rk, ROLES[p.main_role] || "–"], () => openDrawer(p)];
-  })));
-  if (ranked.length > limit) { const more = el("p"), a = el("a", "", `All ${ranked.length} players`); a.href = "#players"; more.append(a); add(more); }
+  const ranked = players.filter(p => p.tier).sort((a, b) => rankValue(b.tier, b.division, b.lp) - rankValue(a.tier, a.division, a.lp)).slice(0, 5);
+  if (ranked.length) right.append(section("Top players", box(...ranked.map((p, i) => leadRow(i, p.game_name, rankText(p.tier, p.division, p.lp), rankIcon(p.tier), () => openDrawer(p)))), "All players", "#players"));
+  if (players.length) {
+    const groups = [...TIER_FILTERS], count = g => players.filter(p => tierGroup(p.tier) === g).length, mx = Math.max(...groups.map(count));
+    const d1 = el("div", "dist"); groups.forEach(g => d1.append(distRow(g === "MASTER" ? "Master+" : title(g), rankIcon(g), count(g), mx, TIER_COLOR[tierKey(g)])));
+    right.append(section("Rank spread", box(d1)));
+    const rc = r => players.filter(p => p.main_role === r).length, rm = Math.max(...Object.keys(ROLES).map(rc)), d2 = el("div", "dist");
+    Object.keys(ROLES).forEach(r => d2.append(distRow(ROLES[r], roleIcon(r), rc(r), rm, "var(--accent)")));
+    right.append(section("Main roles", box(d2)));
+  }
+  cols.append(left, right); v.append(cols);
 }
 
 const VIEWS = { overview: renderOverview, players: render, teams: renderTeams, bracket: renderBracket };
@@ -1021,7 +1035,9 @@ async function load() {
     const [pt, tt, bt] = await Promise.all([p.text(), t.text(), b.text()]);
     $("#err").hidden = true; lastLoad = Date.now(); stamp();
     if (c && c.ok && !Object.keys(champIds).length) champIds = await c.json();
-    if (mt && mt.ok) { siteInfo = await mt.json(); siteName = siteInfo.name || siteName; $("#brand").textContent = siteName; }
+    if (mt && mt.ok && siteName === "Tournament") {
+      siteInfo = await mt.json(); siteName = siteInfo.name || siteName; $("#brand").textContent = siteName;
+    }
     if (pt + tt + bt === lastData && viewShown) return;        // nothing changed: leave the page, and the reader's place on it, alone
     lastData = pt + tt + bt;
     players = JSON.parse(pt); teams = JSON.parse(tt); bracket = JSON.parse(bt);
