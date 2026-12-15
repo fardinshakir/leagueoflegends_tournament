@@ -54,6 +54,7 @@ fetches only new games. Profiles fill in while it runs and say "still syncing".
 | `/verify` | checks the icon; on a match saves the player and posts their profile |
 | `/update` | refreshes your stats |
 | `/info [user] [riot_id]` | shows a player's profile |
+| `/apitest [riot_id]` | bot owner only: checks the Riot key against every API the bot uses |
 | `/team create` | creates a team of five registered Discord users (you must be on it, or have Manage Server) |
 | `/team remove` | deletes a team that isn't in the bracket (Gaming Staff, server managers or the bot owner) |
 

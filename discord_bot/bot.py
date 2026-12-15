@@ -734,6 +734,37 @@ async def unverified(ctx: discord.ApplicationContext):
     await ctx.respond(embed=embed, ephemeral=True)
 
 
+@bot.slash_command(description="Check that the Riot API key works (bot owner only)")
+async def apitest(ctx: discord.ApplicationContext,
+                  riot_id: discord.Option(str, "Riot ID to test with (default: a registered player)", required=False, default=None)):
+    if not await bot.is_owner(ctx.author):
+        return await ctx.respond("Only the bot owner can use this.", ephemeral=True)
+    await ctx.defer(ephemeral=True)
+    if riot_id:
+        name, _, tag = riot_id.strip().rpartition("#")
+        row = db.execute("SELECT puuid FROM players WHERE game_name = ? COLLATE NOCASE AND tag_line = ? COLLATE NOCASE",
+                         (name, tag)).fetchone()
+    else:
+        row = db.execute("SELECT game_name, tag_line, puuid FROM players ORDER BY discord_id = ? DESC LIMIT 1", (ctx.author.id,)).fetchone()
+        if not row:
+            return await ctx.respond("Nobody is registered yet, so give a `riot_id` to test with.", ephemeral=True)
+        riot_id = f"{row['game_name']}#{row['tag_line']}"
+    try:
+        results, puuid = await riot.check_api(riot_id)
+    except RiotError as e:
+        return await ctx.respond(str(e), ephemeral=True)
+    except Exception as e:                                     # no network, no key set...
+        report(traceback.format_exc())
+        return await ctx.respond(f"The test couldn't run: {type(e).__name__}.", ephemeral=True)
+    meaning = {200: "OK", 401: "no key sent", 403: "key refused, or not allowed for this API",
+               404: "not found", 429: "rate limited"}
+    lines = [f"`{api}` {status} {meaning.get(status, 'error')}" for api, status in results]
+    if row and puuid and row["puuid"] != puuid:
+        lines.append("\nThis player was saved under a different API key, so their stored ID no longer works. "
+                     "Players saved with the old key need to register again.")
+    await ctx.respond(f"Riot API test with **{riot_id}**\n" + "\n".join(lines), ephemeral=True)
+
+
 @bot.slash_command(description="Who is waiting to be verified (bot owner only)")
 async def inqueue(ctx: discord.ApplicationContext):
     if not await bot.is_owner(ctx.author):

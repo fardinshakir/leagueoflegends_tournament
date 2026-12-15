@@ -152,6 +152,20 @@ async def verify_checks():
     await bot["inqueue"].callback(who)
     assert sent[1] == "Only the bot owner can see this."
 
+    # /apitest: owner only, shows each API's status, and spots players saved under another key
+    async def check_api(riot_id):
+        return [("account-v1", 200), ("league-v4", 403)], "another-puuid"
+
+    real_check, bot["riot"].check_api = bot["riot"].check_api, check_api
+    sent.clear()
+    await bot["apitest"].callback(who, None)
+    owner[0] = True
+    db.execute("INSERT INTO players (discord_id, puuid, game_name, tag_line) VALUES (49, 'p49', 'Di', 'NA1')")
+    await bot["apitest"].callback(who, "di#na1")
+    owner[0], bot["riot"].check_api = False, real_check
+    assert "Only" in sent[0] and "403 key refused" in sent[1] and "different API key" in sent[1], sent
+    db.execute("DELETE FROM players WHERE discord_id = 49")
+
     # /team remove: staff only, frees the players, and leaves a team that's in the bracket alone
     db.execute("INSERT INTO players (discord_id, puuid, game_name, tag_line) VALUES (50, 'p50', 'Cy', 'NA1')")
     for tid, team_name in ((1, "Reds"), (2, "Blues")):

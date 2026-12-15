@@ -220,15 +220,22 @@ async def lookup_icon(puuid: str, platform: str | None = None):
     return platform, summoner["profileIconId"]
 
 
+def riot_id_path(riot_id: str) -> str:
+    """'Name#TAG' as a URL path. Rejects anything that can't be a Riot ID, such as a whole command pasted into the box:
+    Riot answers a mangled URL with 403, which reads like a bad API key."""
+    name, sep, tag = riot_id.strip().rpartition("#")
+    if not sep or not name or not tag or len(name) > 16 or len(tag) > 5 or set("/\\#:?") & set(name + tag):
+        raise RiotError("Use the format `Name#TAG`, with only your Riot ID in the box.")
+    return f"{quote(name, safe='')}/{quote(tag, safe='')}"
+
+
 async def resolve_account(riot_id: str) -> dict:
     """Cheap lookup (3 Riot calls) used when someone starts registering: who is this Riot ID, and which profile icon does
     the account have right now? The full stats pull (about 25 calls) waits until the owner has proven the account is theirs."""
-    name, sep, tag = riot_id.strip().rpartition("#")
-    if not sep or not name or not tag:
-        raise RiotError("Use the format `Name#TAG`.")
+    path = riot_id_path(riot_id)
     acc = f"https://{ACCOUNT_HOST}.api.riotgames.com"
     async with aiohttp.ClientSession() as s:
-        acct = await _get(s, f"{acc}/riot/account/v1/accounts/by-riot-id/{quote(name)}/{quote(tag)}", optional=True)
+        acct = await _get(s, f"{acc}/riot/account/v1/accounts/by-riot-id/{path}", optional=True)
         if not acct:
             raise RiotError(f"No Riot account found for `{riot_id}`.")
         where = await _get(s, f"{acc}/riot/account/v1/region/by-game/lol/by-puuid/{acct['puuid']}", optional=True)
@@ -239,6 +246,36 @@ async def resolve_account(riot_id: str) -> dict:
         await _champ_names(s)  # side effect: loads the Data Dragon version, so the challenge icon can be shown as an image
     return {"puuid": acct["puuid"], "game_name": acct["gameName"], "tag_line": acct["tagLine"],
             "icon_id": summoner["profileIconId"], "platform": platform}
+
+
+async def check_api(riot_id: str):
+    """[(API, HTTP status)] for every Riot API the bot uses, and the puuid this key gives the account (None if not found).
+    Raw calls on purpose: /apitest wants the status codes, not a friendly error."""
+    path = riot_id_path(riot_id)
+    results = []
+    async with aiohttp.ClientSession() as s:
+        async def call(api, url):
+            await LIMITER.acquire(PRIORITY.get())
+            async with s.get(url, headers={"X-Riot-Token": os.environ["RIOT_API_KEY"]}) as r:
+                results.append((api, r.status))
+                return await r.json() if r.status == 200 else None
+
+        acc = f"https://{ACCOUNT_HOST}.api.riotgames.com"
+        acct = await call("account-v1", f"{acc}/riot/account/v1/accounts/by-riot-id/{path}")
+        if not acct:
+            return results, None
+        puuid = acct["puuid"]
+        where = await call("account-v1 region", f"{acc}/riot/account/v1/region/by-game/lol/by-puuid/{puuid}")
+        if where:
+            platform = to_platform(where["region"])
+            plat, reg = f"https://{platform}.api.riotgames.com", f"https://{CLUSTER[platform]}.api.riotgames.com"
+            await call("summoner-v4", f"{plat}/lol/summoner/v4/summoners/by-puuid/{puuid}")
+            await call("league-v4", f"{plat}/lol/league/v4/entries/by-puuid/{puuid}")
+            await call("champion-mastery-v4", f"{plat}/lol/champion-mastery/v4/scores/by-puuid/{puuid}")
+            ids = await call("match-v5 list", f"{reg}/lol/match/v5/matches/by-puuid/{puuid}/ids?count=1")
+            if ids:
+                await call("match-v5 game", f"{reg}/lol/match/v5/matches/{ids[0]}")
+    return results, puuid
 
 
 async def fetch_icon(puuid: str):
@@ -300,10 +337,7 @@ async def fetch_player(riot_id: str | None = None, puuid: str | None = None) -> 
     if puuid:
         url, riot_id = f"{acc}/riot/account/v1/accounts/by-puuid/{puuid}", "that account"
     else:
-        name, sep, tag = riot_id.strip().rpartition("#")
-        if not sep or not name or not tag:
-            raise RiotError("Use the format `Name#TAG`.")
-        url = f"{acc}/riot/account/v1/accounts/by-riot-id/{quote(name)}/{quote(tag)}"
+        url = f"{acc}/riot/account/v1/accounts/by-riot-id/{riot_id_path(riot_id)}"
     async with aiohttp.ClientSession() as s:
         acct = await _get(s, url, optional=True)
         if not acct:
@@ -362,6 +396,12 @@ async def fetch_player(riot_id: str | None = None, puuid: str | None = None) -> 
 
 
 if __name__ == "__main__":
+    assert riot_id_path(" Ann Lee#NA1 ") == "Ann%20Lee/NA1"
+    for bad in ("/register riot_id:Ann#00", "Ann", "Ann#", "a/b#NA1"):
+        try:
+            raise AssertionError(riot_id_path(bad))
+        except RiotError:
+            pass
     assert score("GOLD", "II", 50, 10, 10) == 3 * 400 + 200 + 50  # <20 games: no nudge
     assert score("GOLD", "II", 50, 30, 10) == 1450 + 100  # 75% WR
     assert label(1450) == "GOLD II" and label(None) == "UNRANKED"
