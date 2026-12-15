@@ -500,11 +500,15 @@ async def info(ctx: discord.ApplicationContext,
 
 
 async def post_public(ctx, embed):
-    """An ordinary channel message. A follow-up to a private reply shows everyone else "Message could not be loaded"."""
+    """An ordinary channel message. A follow-up to a private reply shows everyone else "Message could not be loaded".
+    Returns False if only the private fallback could be sent: the caller must then keep the private reply, which holds it."""
     try:
         await ctx.channel.send(ctx.author.mention, embed=embed, allowed_mentions=discord.AllowedMentions.none())   # named, not pinged
-    except (discord.Forbidden, AttributeError):            # the bot can't write in this channel: better a follow-up than nothing
-        await ctx.followup.send(embed=embed)
+    except (discord.HTTPException, AttributeError) as e:   # the bot can't write in this channel: better a follow-up than nothing
+        report(f"Can't post in #{ctx.channel}. Give the bot View Channel, Send Messages and Embed Links there. ({e})")
+        await ctx.followup.send("I can't post in this channel, so only you can see this.", embed=embed, ephemeral=True)
+        return False
+    return True
 
 
 async def show_unregistered(ctx, riot_id):
@@ -540,8 +544,8 @@ async def save_and_post(ctx, riot_id=None, puuid=None, verified=False):
         await ctx.respond("Something went wrong talking to Riot. Try again in a minute.")
         return False
 
-    await post_public(ctx, build_embed(p))
-    await ctx.delete()  # drop the private "thinking" placeholder
+    if await post_public(ctx, build_embed(p)):
+        await ctx.delete()  # drop the private "thinking" placeholder
     return True
 
 
@@ -852,8 +856,8 @@ async def team_create(ctx: discord.ApplicationContext, name: discord.Option(str,
     except sqlite3.IntegrityError:
         return await ctx.respond("Couldn't create the team: one of the players joined another team a moment ago. Try again.")
 
-    await post_public(ctx, team_embed(name, lanes, captain, ctx.author, pool_average()))
-    await ctx.delete()                        # drop the private placeholder
+    if await post_public(ctx, team_embed(name, lanes, captain, ctx.author, pool_average())):
+        await ctx.delete()                    # drop the private placeholder
 
 
 async def team_names(ctx: discord.AutocompleteContext):

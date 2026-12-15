@@ -168,6 +168,17 @@ async def verify_checks():
     assert "Only" in sent[0] and "Removed **Reds**" in sent[1] and "in the bracket" in sent[2], sent
     assert db.execute("SELECT count(*) FROM team_members").fetchone()[0] == 0
 
+    # a channel the bot can't write in: the card stays in the private reply, which must not be deleted
+    posted = []
+
+    async def follow(*args, **kw):
+        posted.append(kw)
+
+    blocked = types.SimpleNamespace(author=types.SimpleNamespace(id=7, mention="@ann"), channel=None,
+                                    followup=types.SimpleNamespace(send=follow))
+    assert await bot["post_public"](blocked, "card") is False       # False tells the caller not to delete the private reply
+    assert posted[0]["ephemeral"] and posted[0]["embed"] == "card", posted
+
     # errors reach the owner's DMs, and a repeating one is sent once
     dms = []
 

@@ -973,8 +973,8 @@ function renderOverview() {
   if (!bracket.length) {
     const ol = el("ol", "box join");
     ["In our Discord server, run /register with your Riot ID (Name#TAG).",
-     "Set your League profile icon to the one the bot shows you. It checks by itself, which can take a few minutes.",
-     "Once five of you are verified, one of you runs /team create."].forEach(t => ol.append(el("li", "", t)));
+     "Set your League profile icon to the one the bot shows you. It checks by itself, which can take a few minutes."
+    ].forEach(t => ol.append(el("li", "", t)));
     v.append(section("How to join", ol));
   }
 
@@ -1047,6 +1047,6 @@ async function load() {
 $("#refresh").onclick = load;
 $("#retry").onclick = load;
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
-setInterval(() => { if (!document.hidden) load(); }, 60000);     // people register all the time: keep the roster fresh
+setInterval(() => { if (!document.hidden) load(); }, 10000);     // new sign-ups and teams show up within seconds
 setInterval(stamp, 30000);
 load();
