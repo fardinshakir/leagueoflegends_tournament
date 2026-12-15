@@ -966,10 +966,10 @@ function renderOverview() {
   } else {
     h2("Matches");
     const order = [...next.sort((a, b) => a.round - b.round || a.slot - b.slot), ...[...played].sort((a, b) => b.round - a.round || a.slot - b.slot)];
-    const name = id => { const t = teamById(id); return t ? t.name : "TBD"; };
+    const name = (id, winner) => { const t = teamById(id), n = t ? t.name : "TBD"; return id != null && id === winner ? el("b", "", n) : n; };
     add(wikiTable(["Round", "Team", "Score", "Team"], order.map(m => {
       const [sa, sb] = seriesScore(m);
-      return [[roundLabel(m.round, R), name(m.team_a), m.games.length ? `${sa} – ${sb}` : "vs", name(m.team_b)], () => goto(`#bracket/${m.round}-${m.slot}`)];
+      return [[roundLabel(m.round, R), name(m.team_a, m.winner), m.games.length ? `${sa} – ${sb}` : "vs", name(m.team_b, m.winner)], () => goto(`#bracket/${m.round}-${m.slot}`)];
     })));
   }
 
