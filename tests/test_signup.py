@@ -219,6 +219,8 @@ async def verify_checks():
     assert [o.name for o in create.options] == ["name", "top", "jungle", "mid", "bot", "support"] and group.guild_ids == [1]
     assert db.execute("SELECT captain_id FROM teams WHERE name = 'Greens'").fetchone()[0] == 65
 
+    assert team_mod.name_problem("Green Machine") is None and "2 words" in team_mod.name_problem("The Green Machine") and team_mod.name_problem("x")
+
     # leaving: a member just goes, the captain loses the captaincy, and an emptied team is deleted unless it's in the bracket
     greens = dict(db.execute("SELECT id, name, captain_id FROM teams WHERE name = 'Greens'").fetchone())
     assert not bot["in_bracket"](greens["id"])

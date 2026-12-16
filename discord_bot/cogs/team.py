@@ -47,6 +47,14 @@ async def remove_member(guild, row, uid):
     return "removed"
 
 
+def name_problem(name):
+    """Why a (whitespace-normalised) team name isn't allowed, or None."""
+    if not 2 <= len(name) <= 32:
+        return "Team names must be 2 to 32 characters."
+    if len(name.split()) > 2:
+        return "Team names can be at most 2 words."
+
+
 def find_team(name):
     return db.execute("SELECT id, name, captain_id FROM teams WHERE name = ? COLLATE NOCASE", (" ".join(name.split()),)).fetchone()
 
@@ -105,8 +113,8 @@ class Team(commands.Cog):
         if CAPTAIN_ROLE and not ((cap and cap in ctx.author.roles) or await is_staff(ctx)):
             return await ctx.respond(f"Only members with the {CAPTAIN_ROLE} role can create a team. Ask staff for it.")
         name = " ".join(name.split())
-        if not 2 <= len(name) <= 32:
-            return await ctx.respond("Team names must be 2 to 32 characters.")
+        if bad := name_problem(name):
+            return await ctx.respond(bad)
 
         members, missing, unverified, loading = [], [], [], []
         for user in (top, jungle, mid, adc, support):       # same order as LANES
@@ -271,8 +279,8 @@ class Team(commands.Cog):
         if denied := await roster_denied(ctx, row):
             return await ctx.respond(denied)
         new_name = " ".join(new_name.split())
-        if not 2 <= len(new_name) <= 32:
-            return await ctx.respond("Team names must be 2 to 32 characters.")
+        if bad := name_problem(new_name):
+            return await ctx.respond(bad)
         if db.execute("SELECT 1 FROM teams WHERE name = ? COLLATE NOCASE AND id != ?", (new_name, row["id"])).fetchone():
             return await ctx.respond(f"A team called **{new_name}** already exists. Pick another name.")
         with db:
