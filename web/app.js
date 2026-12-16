@@ -1032,14 +1032,18 @@ function route() {
 window.addEventListener("hashchange", () => { if (!location.hash.startsWith("#players?")) viewShown = null; route(); });
 
 const stamp = () => { $("#stamp").textContent = lastLoad ? `Updated ${ago(new Date(lastLoad).toISOString())}` : "Loading"; };
-let lastData = "";
+let lastData = "", loading = null, failures = 0;
 async function load() {
+  if (loading) return loading;                                  // one load at a time: a refresh while one is running joins it
+  return loading = fetchAll().finally(() => { loading = null; });
+}
+async function fetchAll() {
   try {
     const [p, t, b, c, mt] = await Promise.all([fetch("/api/players"), fetch("/api/teams"), fetch("/api/bracket"),
       fetch("/assets/champions/index.json").catch(() => null), fetch("/api/meta").catch(() => null)]);   // icons and name are optional: the page works without them
     if (!p.ok || !t.ok || !b.ok) throw new Error("bad status");
     const [pt, tt, bt] = await Promise.all([p.text(), t.text(), b.text()]);
-    $("#err").hidden = true; lastLoad = Date.now(); stamp();
+    $("#err").hidden = true; $("#loading").hidden = true; failures = 0; lastLoad = Date.now(); stamp();
     if (c && c.ok && !Object.keys(champIds).length) champIds = await c.json();
     if (mt && mt.ok && siteName === "Tournament") {
       siteInfo = await mt.json(); siteName = siteInfo.name || siteName; $("#brand").textContent = siteName;
@@ -1048,7 +1052,10 @@ async function load() {
     lastData = pt + tt + bt;
     players = JSON.parse(pt); teams = JSON.parse(tt); bracket = JSON.parse(bt);
     route();
-  } catch { $("#err").hidden = false; }
+  } catch {
+    $("#err").hidden = false; $("#loading").hidden = true;
+    setTimeout(load, Math.min(1000 * 2 ** failures++, 10000));  // a hiccup (busy database, dropped connection) shouldn't leave a blank page for 10 seconds
+  }
 }
 $("#refresh").onclick = load;
 $("#retry").onclick = load;

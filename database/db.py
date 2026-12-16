@@ -10,6 +10,7 @@ def connect() -> sqlite3.Connection:
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
+    con.execute("PRAGMA journal_mode = WAL")        # the website reads while the bot writes: WAL lets both happen at once
     con.executescript((HERE / "schema.sql").read_text())
     # Migration: CREATE IF NOT EXISTS won't add columns to an older DB. Add each new column here too.
     have = {r[1] for r in con.execute("PRAGMA table_info(players)")}
