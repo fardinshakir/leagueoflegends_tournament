@@ -251,7 +251,7 @@ class Profiles(commands.Cog):
             syncer.enqueue_unfinished()                    # anyone whose history wasn't fully analysed before the last restart
             asyncio.create_task(syncer.run())
             asyncio.create_task(profile_worker())
-            for r in db.execute("SELECT discord_id, puuid FROM players WHERE verified = 1 AND summoner_level IS NULL").fetchall():
+            for r in db.execute("SELECT discord_id, puuid FROM players WHERE verified = 1 AND summoner_level IS NULL AND puuid NOT LIKE 'dummy-%'").fetchall():
                 profile_queue.put_nowait((r["discord_id"], r["puuid"], None))      # verified, but the bot stopped before pulling stats
         if backfilled:  # on_ready can fire again after a reconnect
             return
@@ -259,7 +259,7 @@ class Profiles(commands.Cog):
         for r in db.execute("SELECT puuid FROM players WHERE verified = 1").fetchall():
             set_top_champions(db, r["puuid"])              # no Riot calls: rebuilt from the games already stored
         # Rows saved before icon_url/platform existed: fill them in so /info and the web page show the icon.
-        for r in db.execute("SELECT puuid FROM players WHERE icon_url IS NULL OR platform IS NULL").fetchall():
+        for r in db.execute("SELECT puuid FROM players WHERE (icon_url IS NULL OR platform IS NULL) AND puuid NOT LIKE 'dummy-%'").fetchall():
             try:
                 platform, icon = await fetch_icon(r["puuid"])
                 db.execute("UPDATE players SET platform = ?, icon_url = COALESCE(?, icon_url) WHERE puuid = ?",

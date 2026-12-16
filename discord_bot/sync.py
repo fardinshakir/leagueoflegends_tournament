@@ -69,7 +69,7 @@ class Syncer:
 
     def enqueue(self, puuid):
         """Ask for a player's history to be (re)analysed. Asking twice while it is waiting does nothing."""
-        if puuid not in self.queued:
+        if puuid not in self.queued and not puuid.startswith("dummy-"):      # mock players (/dummy) have no Riot account
             self.queued.add(puuid)
             self.queue.put_nowait(puuid)
 
