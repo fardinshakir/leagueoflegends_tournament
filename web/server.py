@@ -17,7 +17,7 @@ import sys
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 ROOT = Path(__file__).parent
 DB = Path(os.environ.get("TOURNAMENT_DB") or ROOT.parent / "database" / "tournament.db")
@@ -27,6 +27,7 @@ BUSY_TIMEOUT = 5                      # seconds to wait if the bot is mid-write 
 # ---- what may be served ----
 PAGES = {                             # url -> (file, content type, cache policy)
     "/": ("index.html", "text/html; charset=utf-8", "no-store"),
+    "/demo": ("index.html", "text/html; charset=utf-8", "no-store"),
     "/index.html": ("index.html", "text/html; charset=utf-8", "no-store"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8", "no-cache"),
     "/theme.js": ("theme.js", "text/javascript; charset=utf-8", "no-cache"),
@@ -51,7 +52,7 @@ PLAYER_FIELDS = """game_name tag_line summoner_level icon_url platform tier divi
     flex_tier flex_division flex_lp flex_wins flex_losses mastery_score top_champions recent_games recent_win_rate
     avg_kda avg_kills avg_deaths avg_assists avg_cs_per_min avg_vision_per_min main_role secondary_role
     verified verified_at rank_updated created_at discord_name""".split()
-MATCH_FIELDS = "id round slot team_a team_b seed_a seed_b best_of winner status scheduled_at".split()
+MATCH_FIELDS = "id round slot team_a team_b seed_a seed_b best_of winner status scheduled_at stage".split()
 
 _SALT = os.environ.get("WEB_ID_SALT") or secrets.token_hex(16)
 
@@ -112,14 +113,22 @@ def _json(text, default):
         return default
 
 
-def players():
-    return [_player(r) for r in query(f"SELECT discord_id, {', '.join(PLAYER_FIELDS)}, {HAS_AVATAR} FROM players WHERE verified = 1")]
+# Dummy data (made by the bot's /dummy command or seed_dummy.py) is hidden from the site and shown only on /demo.
+def players(demo=False):
+    return [_player(r) for r in query(f"SELECT discord_id, {', '.join(PLAYER_FIELDS)}, {HAS_AVATAR} FROM players "
+                                      f"WHERE verified = 1 AND puuid {'' if demo else 'NOT '}LIKE 'dummy-%'")]
 
 
-def teams():
+def dummy_teams():
+    return {r["team_id"] for r in query("SELECT m.team_id FROM team_members m JOIN players p ON p.discord_id = m.discord_id WHERE p.puuid LIKE 'dummy-%'")}
+
+
+def teams(demo=False):
     """Each team with its roster: public player fields plus the member's slot."""
-    result = []
-    for t in query("SELECT id, name, captain_id FROM teams ORDER BY name COLLATE NOCASE"):
+    result, dummy = [], dummy_teams()
+    for t in query("SELECT id, name, captain_id, seed FROM teams ORDER BY name COLLATE NOCASE"):
+        if (t["id"] in dummy) != demo:
+            continue
         members = query(
             f"SELECT p.discord_id, {', '.join('p.' + f for f in PLAYER_FIELDS)}, p.{HAS_AVATAR}, m.slot FROM team_members m "
             "JOIN players p ON p.discord_id = m.discord_id WHERE m.team_id = ? AND p.verified = 1 ORDER BY p.game_name COLLATE NOCASE", (t["id"],))
@@ -130,9 +139,14 @@ def teams():
     return result
 
 
-def bracket():
+def bracket(demo=False):
     """Every match in (round, slot) order, each with its games. Game data is parsed, and its players carry the opaque id."""
     matches = [{k: m[k] for k in MATCH_FIELDS} for m in query(f"SELECT {', '.join(MATCH_FIELDS)} FROM matches ORDER BY round, slot")]
+    dummy = dummy_teams()
+    is_d = lambda m: m["team_a"] in dummy or m["team_b"] in dummy
+    any_d = any(map(is_d, matches))
+    # a knockout slot nobody has reached has no teams: it belongs to whichever bracket exists (the two never coexist)
+    matches = [m for m in matches if (is_d(m) or (any_d and m["team_a"] is None and m["team_b"] is None)) == demo]
     for m in matches:
         m["games"] = query("SELECT game_no, winner, duration_s, data FROM games WHERE match_id = ? ORDER BY game_no", (m["id"],))
         for g in m["games"]:
@@ -143,7 +157,7 @@ def bracket():
     return matches
 
 
-def meta():
+def meta(demo=False):
     return {"name": os.environ.get("TOURNAMENT_NAME", "Tournament")[:60],
             "date": os.environ.get("TOURNAMENT_DATE", "")[:60], "format": os.environ.get("TOURNAMENT_FORMAT", "")[:100]}
 
@@ -187,7 +201,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         try:
             if path in API:
-                self._send(200, json.dumps(API[path](), separators=(",", ":")).encode(), "application/json", send_body=send_body)
+                demo = "demo" in parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                self._send(200, json.dumps(API[path](demo), separators=(",", ":")).encode(), "application/json", send_body=send_body)
             elif path in PAGES:
                 name, ctype, cache = PAGES[path]
                 self._send(200, (ROOT / name).read_bytes(), ctype, cache, send_body)

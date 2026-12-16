@@ -5,6 +5,7 @@ import discord
 from discord.ext import commands
 
 from cogs.profiles import ROLES, TIER_COLORS, rank_text
+from bracketing import started
 from core import STAFF_ROLE, db, is_staff, log, post_public
 from roles import CAPTAIN_ROLE, find_role, move_captain_role
 from teams import LANES, rank_name, rank_value, team_average
@@ -109,6 +110,8 @@ class Team(commands.Cog):
                                 top: player_option("Top"), jungle: player_option("Jungle"), mid: player_option("Mid"),
                                 adc: player_option("Bot", name="bot"), support: player_option("Support")):
         await ctx.defer(ephemeral=True)          # private until it has worked, so every error below stays private
+        if started(db) and not await is_staff(ctx):
+            return await ctx.respond(f"The tournament has started, so new teams are closed. Ask {STAFF_ROLE} if something needs fixing.")
         cap = find_role(ctx.guild, CAPTAIN_ROLE)
         if CAPTAIN_ROLE and not ((cap and cap in ctx.author.roles) or await is_staff(ctx)):
             return await ctx.respond(f"Only members with the {CAPTAIN_ROLE} role can create a team. Ask staff for it.")

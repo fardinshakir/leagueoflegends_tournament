@@ -20,6 +20,7 @@
       <a href="#overview" id="tab-overview">Overview</a>
       <a href="#players" id="tab-players">Players</a>
       <a href="#teams" id="tab-teams">Teams</a>
+      <a href="#swiss" id="tab-swiss">Swiss</a>
       <a href="#bracket" id="tab-bracket">Bracket</a>
     </nav>
     <div class="top-r">
@@ -35,6 +36,7 @@
 <main class="wrap" id="main">
   <div class="banner" id="err" hidden role="alert">Couldn't load the data. <button class="link" id="retry">Retry</button></div>
 
+  <p id="demo-banner" class="bstatus live" hidden style="text-align:center">DEMO DATA: made up, not real players or teams</p>
   <p id="loading" class="muted" style="text-align:center;padding:60px 0">Loading…</p>
   <section id="overview-view" hidden aria-labelledby="tab-overview"></section>
 
@@ -65,6 +67,8 @@
       <div id="board"></div>
     </div>
   </section>
+
+  <section id="swiss-view" hidden></section>
 
   <section id="bracket-view" hidden>
     <div class="page-head"><h1>Bracket</h1><p class="sub" id="bcount">&nbsp;</p></div>

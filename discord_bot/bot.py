@@ -6,7 +6,7 @@ import discord
 
 from core import bot, report
 
-for cog in ("registration", "profiles", "team", "admin"):
+for cog in ("registration", "profiles", "team", "tournament", "admin"):
     bot.load_extension(f"cogs.{cog}")
 
 

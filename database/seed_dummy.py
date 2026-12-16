@@ -1,6 +1,8 @@
 """Fill the DB with 100 fake players, 20 balanced 5-player teams and a finished 16-team bracket for testing the web pages.
 
     python database/seed_dummy.py           # (re)create the dummy data
+    python database/seed_dummy.py --swiss   # the real format: a 16-team Swiss stage, then the top 8 in a knockout, all played
+    python database/seed_dummy.py --swiss --live   # the same, stopped in Swiss round 3 with one match live
     python database/seed_dummy.py --live    # the same, but the tournament is only partway through: a live match, upcoming ones, TBD slots
     python database/seed_dummy.py --clear   # remove it again
 
@@ -137,6 +139,7 @@ def clear(con):
     marks = ", ".join("?" * len(TEAM_NAMES))
     ids = f"SELECT id FROM teams WHERE name IN ({marks})"
     con.execute(f"DELETE FROM matches WHERE team_a IN ({ids}) OR team_b IN ({ids})", TEAM_NAMES * 2)   # cascades to games
+    con.execute("DELETE FROM matches WHERE team_a IS NULL AND team_b IS NULL")                          # knockout rounds nobody has reached
     con.execute("DELETE FROM players WHERE puuid LIKE 'dummy-%'")            # cascades to team_members
     con.executemany("DELETE FROM teams WHERE name = ?", [(n,) for n in TEAM_NAMES])
     con.commit()
@@ -164,12 +167,42 @@ def make_live(matches):
     return matches
 
 
+def swiss_demo(con, info, rng, ban_pool, live):
+    """Play the real format with the same code the bot uses: Swiss rounds, then the knockout. With live, stop in round 3."""
+    import bracketing
+    field = sorted(info, key=lambda t: (-t["strength"], t["name"]))[:16]
+    for i, t in enumerate(field, 1):
+        t["seed"] = i
+    by_id = {t["id"]: t for t in field}
+    bracketing.start(con, [t["id"] for t in field])
+    played = 0
+    while True:
+        open_ = con.execute("SELECT * FROM matches WHERE status != 'done' AND team_a IS NOT NULL AND team_b IS NOT NULL ORDER BY stage, round, slot").fetchall()
+        if not open_:
+            return played
+        m = open_[0]
+        if live and m["stage"] == "swiss" and m["round"] == 3:
+            with con:
+                con.execute("UPDATE matches SET status = 'live', started_at = ? WHERE id = ?", (bracketing.now(), m["id"]))
+            return played
+        for winner, duration, data in bracket_sim.play_series(by_id[m["team_a"]], by_id[m["team_b"]], m["best_of"], rng, ban_pool):
+            played += 1
+            if bracketing.record_game(con, m["id"], f"DUMMY_{played}", data, winner, duration)["done"]:
+                break
+
+
 def main():
     con = connect()
-    clear(con)
     if "--clear" in sys.argv:
+        clear(con)
         print("dummy data removed")
         return
+    print(build(con, "--swiss" in sys.argv, "--live" in sys.argv))
+
+
+def build(con, swiss=False, live=False):
+    """(Re)create the dummy data and return a one-line summary."""
+    clear(con)
     rng = random.Random(42)                                                   # same data every run
     row = con.execute("SELECT icon_url FROM players WHERE icon_url LIKE '%/cdn/%' LIMIT 1").fetchone()
     version = row[0].split("/cdn/")[1].split("/")[0] if row else "16.24.1"
@@ -191,11 +224,15 @@ def main():
         con.executemany("INSERT INTO team_members (team_id, discord_id, slot) VALUES (?, ?, ?)",
                         [(tid, p["discord_id"], lane) for lane, p in members])
 
+    if swiss:
+        games = swiss_demo(con, info, rng, [c for pool in CHAMPS.values() for c in pool], live)
+        return f"{len(players)} players, {len(teams)} teams of {TEAM_SIZE}. Swiss format: {games} games played."
+
     # A finished 16-team single-elimination tournament among the strongest teams, seeded by average rank.
     seeded = sorted(info, key=lambda t: (-t["strength"], t["name"]))[:16]
     start = datetime.now(timezone.utc).replace(hour=18, minute=0, second=0, microsecond=0) - timedelta(days=10)
     matches = bracket_sim.simulate(seeded, rng, start, [c for pool in CHAMPS.values() for c in pool])
-    if "--live" in sys.argv:
+    if live:
         matches = make_live(matches)
     n_games = 0
     for m in matches:
@@ -209,7 +246,7 @@ def main():
     champion = next((t["name"] for t in info if t["id"] == matches[-1]["winner"]), "not decided yet")
 
     totals = sorted(sum(max(rank_value(p["tier"], p["division"], p["lp"]) if p["tier"] else 0, 0) for _, p in t) / TEAM_SIZE for t in teams)
-    print(f"{len(players)} players, {len(teams)} teams of {TEAM_SIZE}. "
+    return (f"{len(players)} players, {len(teams)} teams of {TEAM_SIZE}. "
           f"Average team strength spans {label(round(totals[0]))} to {label(round(totals[-1]))} "
           f"({totals[-1] - totals[0]:.0f} rank points apart).\n"
           f"Bracket: {len(matches)} matches, {n_games} games, champion: {champion}.")

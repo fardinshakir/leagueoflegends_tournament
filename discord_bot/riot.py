@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import time
 from collections import Counter, deque
 from contextvars import ContextVar
@@ -393,6 +394,26 @@ async def fetch_player(riot_id: str | None = None, puuid: str | None = None) -> 
         "assigned_score": sc,
         "assigned_tier": label(sc),
     }
+
+
+async def recent_ids(puuid, platform, count=5):
+    """A player's newest game ids of any kind (custom games included), newest first."""
+    async with aiohttp.ClientSession() as s:
+        return await _get(s, f"https://{CLUSTER[to_platform(platform)]}.api.riotgames.com/lol/match/v5/matches/by-puuid/{puuid}/ids?start=0&count={count}")
+
+
+async def fetch_game(match_id):
+    """(match, timeline, champion id -> name) for one finished game, by its Riot id such as NA1_5012345678."""
+    if not re.fullmatch(r"[A-Za-z0-9]+_\d+", match_id.strip()):
+        raise RiotError("That doesn't look like a Riot match id. It should look like `NA1_5012345678`.")
+    match_id = match_id.strip()
+    reg = f"https://{CLUSTER[to_platform(match_id.split('_')[0])]}.api.riotgames.com"
+    async with aiohttp.ClientSession() as s:
+        match = await _get(s, f"{reg}/lol/match/v5/matches/{match_id}", optional=True)
+        if not match:
+            raise RiotError("Riot has no game with that id (yet).")
+        timeline = await _get(s, f"{reg}/lol/match/v5/matches/{match_id}/timeline")
+        return match, timeline, await _champ_names(s)
 
 
 if __name__ == "__main__":

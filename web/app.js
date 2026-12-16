@@ -384,6 +384,7 @@ function showDrawer(d, closeBtn) {
 }
 function closeDrawer() {
   if (location.hash.startsWith("#bracket/")) syncHash("#bracket");
+  if (location.hash.startsWith("#swiss/")) syncHash("#swiss");
   $("#drawer").classList.remove("open"); $("#overlay").classList.remove("open");
   $("#drawer").setAttribute("aria-hidden", "true");
   if (lastFocus && lastFocus.focus) lastFocus.focus();
@@ -513,10 +514,12 @@ function renderTeams() {
 $("#tq").addEventListener("input", renderTeams);
 
 /* ---------- bracket ---------- */
-let bracket = [];                                                            // matches, each with its games (from /api/bracket)
+let bracket = [], swiss = [];                                                            // matches, each with its games (from /api/bracket)
 const teamById = id => teams.find(t => t.id === id);
 const playerById = id => players.find(p => p.id === id);
 const roundLabel = (r, R) => r === R ? "Final" : r === R - 1 ? "Semifinals" : r === R - 2 ? "Quarterfinals" : `Round of ${2 ** (R - r + 1)}`;
+const roundOf = (m, R) => m.stage === "swiss" ? `Swiss round ${m.round}` : roundLabel(m.round, R);
+const hashOf = m => `#${m.stage === "swiss" ? "swiss" : "bracket"}/${m.round}-${m.slot}`;
 const mmss = secs => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
 const fmtWhen = iso => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const kfmt = v => Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(v);
@@ -902,7 +905,7 @@ function openMatch(m, startTab = 0) {
   const d = $("#drawer"); d.replaceChildren(); d.classList.add("wide");
   const R = totalRounds(), ta = teamById(m.team_a), tb = teamById(m.team_b), [sa, sb] = seriesScore(m);
   const close = closeButton();
-  const head = el("div", "mhead muted", `${roundLabel(m.round, R)} · Best of ${m.best_of}${m.scheduled_at ? " · " + fmtWhen(m.scheduled_at) : ""}`);
+  const head = el("div", "mhead muted", `${roundOf(m, R)} · Best of ${m.best_of}${m.scheduled_at ? " · " + fmtWhen(m.scheduled_at) : ""}`);
   if (m.status === "live") head.append(" · ", el("b", "live", "LIVE"));
   const line = el("div", "mscore"), side = (t, seed, cls, won) => {
     const s = el("div", `mt ${cls}${won ? " win" : ""}`), n = el("div", "mn"); n.append(el("span", `dot ${cls}`), t ? t.name : "TBD");
@@ -913,7 +916,7 @@ function openMatch(m, startTab = 0) {
 
   const tabs = el("div", "tabs2"), body = el("div");
   const show = i => {
-    syncHash(`#bracket/${m.round}-${m.slot}${i ? "/" + i : ""}`);
+    syncHash(`${hashOf(m)}${i ? "/" + i : ""}`);
     [...tabs.children].forEach((b, k) => { b.className = k === i ? "on" : ""; });
     body.replaceChildren(i === 0 ? overview(m, show) : gameView(m, m.games[i - 1]));
   };
@@ -936,8 +939,8 @@ function section(title, node, linkText, href) {
 function matchRow(m, R) {
   const b = el("button", "mrow2"), done = m.winner != null, [sa, sb] = seriesScore(m), ta = teamById(m.team_a), tb = teamById(m.team_b);
   const side = (t, id, cls) => { const d = el("span", `tm ${cls}${done ? (m.winner === id ? " win" : " lose") : ""}`); d.append(...(cls === "a" ? [mono(t), el("span", "nm", t ? t.name : "TBD")] : [el("span", "nm", t ? t.name : "TBD"), mono(t)])); return d; };
-  b.append(el("span", "rd" + (m.status === "live" ? " live" : ""), m.status === "live" ? "LIVE" : roundLabel(m.round, R)), side(ta, m.team_a, "a"), el("span", "sc" + (m.games.length ? "" : " tbp"), m.games.length ? `${sa} – ${sb}` : "vs"), side(tb, m.team_b, "b"));
-  b.onclick = () => goto(`#bracket/${m.round}-${m.slot}`);
+  b.append(el("span", "rd" + (m.status === "live" ? " live" : ""), m.status === "live" ? "LIVE" : roundOf(m, R)), side(ta, m.team_a, "a"), el("span", "sc" + (m.games.length ? "" : " tbp"), m.games.length ? `${sa} – ${sb}` : "vs"), side(tb, m.team_b, "b"));
+  b.onclick = () => goto(hashOf(m));
   return b;
 }
 function leadRow(i, name, rank, icon, onclick) {
@@ -952,31 +955,34 @@ function distRow(label, icon, n, max, color) {
   r.append(lb, bar, el("span", "ct", String(n))); return r;
 }
 
+const stageFirst = ms => [...ms].sort((a, b) => (a.stage === "swiss" ? 0 : 1) - (b.stage === "swiss" ? 0 : 1) || a.round - b.round || a.slot - b.slot);   // Swiss before knockout, then in order
+
 function renderOverview() {
   const v = $("#overview-view"); v.replaceChildren();
-  const R = bracket.length ? totalRounds() : 0, played = bracket.filter(m => m.winner != null);
+  const R = bracket.length ? totalRounds() : 0, every = [...swiss, ...bracket].filter(m => m.team_b != null || m.stage !== "swiss");   // (a bye isn't a match)
+  const played = every.filter(m => m.winner != null);
   const final = R ? bracket.find(m => m.round === R && m.slot === 0) : null, champ = final && final.winner != null ? teamById(final.winner) : null;
-  const next = bracket.filter(m => m.winner == null && m.team_a != null && m.team_b != null);
+  const next = every.filter(m => m.winner == null && m.team_a != null && m.team_b != null);
   const fill = poolAvg();
 
   const head = el("div", "page-head"); head.append(el("h1", "", siteName), el("p", "sub", [siteInfo.date, siteInfo.format].filter(Boolean).join(" · "))); v.append(head);
-  const st = el("p", "status"), pill = el("span", "pill", !bracket.length ? "Registration" : champ ? "Complete" : "In progress");
+  const st = el("p", "status"), pill = el("span", "pill", !every.length ? "Registration" : champ ? "Complete" : "In progress");
   if (champ) pill.classList.add("done");
-  st.append(pill, el("span", "muted", !bracket.length ? "No bracket yet. Players and teams are still signing up."
+  st.append(pill, el("span", "muted", !every.length ? "No bracket yet. Players and teams are still signing up."
     : champ ? `${champ.name} won the tournament.`
-    : `${next.length ? roundLabel(Math.min(...next.map(m => m.round)), R) : "Waiting for the next round"} · ${played.length} of ${bracket.length} matches played`));
+    : `${next.length ? roundOf(stageFirst(next)[0], R) : "Waiting for the next round"} · ${played.length} of ${every.length} matches played`));
   v.append(st);
 
   const stats = el("div", "stats"), stat = (k, val, icon) => {
     const s = el("div", "stat"), n = el("div", "v"); if (icon) n.append(img(icon)); n.append(el("span", "", val)); s.append(el("div", "k", k), n); stats.append(s);
   };
   stat("Players", String(players.length)); stat("Teams", String(teams.length));
-  if (bracket.length) stat("Matches played", `${played.length} / ${bracket.length}`);
+  if (every.length) stat("Matches played", `${played.length} / ${every.length}`);
   const pa = fill == null ? null : rankFromValue(fill).tier;
   stat("Average rank", avgText(fill), pa ? rankIcon(pa) : null);
   v.append(stats);
 
-  if (!bracket.length) {
+  if (!every.length) {
     const ol = el("ol", "box join");
     ["In our Discord server, run /register with your Riot ID (Name#TAG).",
      "Set your League profile icon to the one the bot shows you. It checks by itself, which can take a few minutes."
@@ -985,9 +991,9 @@ function renderOverview() {
   }
 
   const cols = el("div", "cols"), left = el("div", "col"), right = el("div", "col");
-  if (bracket.length) {
-    const soon = next.sort((a, b) => a.round - b.round || a.slot - b.slot).slice(0, 4);
-    const done = played.sort((a, b) => b.round - a.round || b.slot - a.slot).slice(0, 4);
+  if (every.length) {
+    const soon = stageFirst(next).slice(0, 4);
+    const done = stageFirst(played).reverse().slice(0, 4);
     if (soon.length) left.append(section("Up next", box(...soon.map(m => matchRow(m, R))), "Bracket", "#bracket"));
     if (done.length) left.append(section("Latest results", box(...done.map(m => matchRow(m, R))), soon.length ? "" : "Bracket", soon.length ? "" : "#bracket"));
   }
@@ -1010,7 +1016,53 @@ function renderOverview() {
   cols.append(left, right); v.append(cols);
 }
 
-const VIEWS = { overview: renderOverview, players: render, teams: renderTeams, bracket: renderBracket };
+/* ---------- swiss ---------- */
+function swissTable() {
+  const seed = {}, rec = {};
+  swiss.forEach(m => { for (const s of ["a", "b"]) if (m["team_" + s] != null) { seed[m["team_" + s]] = m["seed_" + s]; rec[m["team_" + s]] ??= { w: 0, l: 0, opp: [] }; } });
+  swiss.filter(m => m.winner != null).forEach(m => {
+    if (m.team_b == null) { rec[m.winner].w++; return; }                                 // a bye counts as a win
+    const loser = m.winner === m.team_a ? m.team_b : m.team_a;
+    rec[m.winner].w++; rec[loser].l++; rec[m.team_a].opp.push(m.team_b); rec[m.team_b].opp.push(m.team_a);
+  });
+  const buch = id => rec[id].opp.reduce((n, o) => n + rec[o].w, 0), ids = Object.keys(rec).map(Number);
+  ids.sort((x, y) => rec[y].w - rec[x].w || rec[x].l - rec[y].l || buch(y) - buch(x) || seed[x] - seed[y]);   // same order the bot uses
+  return { ids, rec, seed, k: ids.length >= 12 ? 3 : 2 };
+}
+
+function renderSwiss() {
+  const v = $("#swiss-view"); v.replaceChildren();
+  const head = el("div", "page-head"); v.append(head);
+  if (!swiss.length) {
+    head.append(el("h1", "", "Swiss stage"));
+    return v.append(el("div", "empty", "The Swiss stage will appear here once the tournament starts."));
+  }
+  const { ids, rec, seed, k } = swissTable();
+  head.append(el("h1", "", "Swiss stage"), el("p", "sub", `Win ${k} matches to reach the playoffs, lose ${k} and you're out. Teams with the same record play each other.`));
+  const tb = el("table"), hr = el("tr");
+  ["#", "Team", "Record", "Seed", ""].forEach(t => hr.append(el("th", "", t)));
+  const th = el("thead"), body = el("tbody"); th.append(hr);
+  ids.forEach((id, i) => {
+    const t = teamById(id), r = rec[id], status = r.w >= k ? "Through" : r.l >= k ? "Out" : "Playing";
+    const tr = el("tr"); tr.tabIndex = 0;
+    const nm = el("td", "tn2"); nm.append(mono(t), " ", el("span", "", t ? t.name : "?"));
+    tr.append(el("td", "", String(i + 1)), nm, el("td", "", `${r.w}–${r.l}`), el("td", "muted", String(seed[id])), el("td", status === "Through" ? "live" : "muted", status));
+    if (t) tr.onclick = () => openTeam(t);
+    body.append(tr);
+  });
+  tb.append(th, body);
+  const wrap = el("div", "box"), sc = el("div", "scroll"); sc.append(tb); wrap.append(sc); v.append(section("Standings", wrap));
+  const rounds = [...new Set(swiss.map(m => m.round))].sort((a, b) => b - a);                  // newest round first
+  for (const r of rounds) {
+    const rows = swiss.filter(m => m.round === r).sort((a, b) => a.slot - b.slot).map(m => {
+      if (m.team_b != null) return matchRow(m, 0);
+      const t = teamById(m.team_a), b = el("div", "mrow2"); b.append(el("span", "rd", "Bye"), el("span", "nm", t ? t.name : "?")); return b;
+    });
+    v.append(section(`Round ${r}`, box(...rows)));
+  }
+}
+
+const VIEWS = { overview: renderOverview, players: render, teams: renderTeams, swiss: renderSwiss, bracket: renderBracket };
 const syncHash = h => {   // update the address bar without triggering a re-render (replaceState fires no hashchange)
   if (location.hash !== h) history.replaceState(null, "", h);
 };
@@ -1024,8 +1076,8 @@ function route() {
   if (v !== viewShown) window.scrollTo(0, 0);
   viewShown = v;
   VIEWS[v]();
-  if (v === "bracket" && arg) {                                              // deep link to a match
-    const m = bracket.find(x => `${x.round}-${x.slot}` === arg);
+  if ((v === "bracket" || v === "swiss") && arg) {                           // deep link to a match
+    const m = (v === "swiss" ? swiss : bracket).find(x => `${x.round}-${x.slot}` === arg);
     if (m) openMatch(m, Math.min(Number(game) || 0, m.games.length));
   }
 }
@@ -1037,9 +1089,12 @@ async function load() {
   if (loading) return loading;                                  // one load at a time: a refresh while one is running joins it
   return loading = fetchAll().finally(() => { loading = null; });
 }
+const DEMO = location.pathname === "/demo";                  // the /demo page shows only dummy data
+if (DEMO) { $("#demo-banner").hidden = false; document.title = "Demo · " + document.title; }
 async function fetchAll() {
+  const q = DEMO ? "?demo" : "";
   try {
-    const [p, t, b, c, mt] = await Promise.all([fetch("/api/players"), fetch("/api/teams"), fetch("/api/bracket"),
+    const [p, t, b, c, mt] = await Promise.all([fetch("/api/players" + q), fetch("/api/teams" + q), fetch("/api/bracket" + q),
       fetch("/assets/champions/index.json").catch(() => null), fetch("/api/meta").catch(() => null)]);   // icons and name are optional: the page works without them
     if (!p.ok || !t.ok || !b.ok) throw new Error("bad status");
     const [pt, tt, bt] = await Promise.all([p.text(), t.text(), b.text()]);
@@ -1050,7 +1105,9 @@ async function fetchAll() {
     }
     if (pt + tt + bt === lastData && viewShown) return;        // nothing changed: leave the page, and the reader's place on it, alone
     lastData = pt + tt + bt;
-    players = JSON.parse(pt); teams = JSON.parse(tt); bracket = JSON.parse(bt);
+    const everything = JSON.parse(bt);
+    players = JSON.parse(pt); teams = JSON.parse(tt);
+    swiss = everything.filter(m => m.stage === "swiss"); bracket = everything.filter(m => m.stage !== "swiss");
     route();
   } catch {
     $("#err").hidden = false; $("#loading").hidden = true;

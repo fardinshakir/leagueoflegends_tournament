@@ -63,7 +63,13 @@ fetches only new games. Profiles fill in while it runs and say "still syncing".
 | `/team captain <team> <player>` | hand the captaincy to a teammate (captain or Staff) |
 | `/team leave` | leave your team (a captain hands over first) |
 | `/team remove` | deletes a team that isn't in the bracket (Staff, server managers or the bot owner) |
+| `/tournament start` | Staff: seeds teams by average rank and opens Swiss round 1 (16 teams → 3 wins/3 losses, top 8 to a knockout; 6+ teams needed). Locks `/team create` |
+| `/tournament status`, `/tournament reset confirm` | show the round and standings; Staff wipes the bracket |
+| `/match start <match>` | captain or Staff: marks a match live and posts the lobby; the lower seed picks side. Finished games are detected automatically from Riot match history |
+| `/match report <match> <riot_match_id>` | manual fallback if detection misses a game |
+| `/match result <match> <team>` | Staff: set a winner directly |
 | `/allowswitch <user>` | Staff: lets a player who is on a team switch Riot accounts once (otherwise their account is locked) |
+| `/dummy create [swiss\|swiss-live\|knockout\|knockout-live]`, `/dummy remove` | bot owner: fill/clear mock teams, players and matches. They show only on the website's `/demo` page, never on the real pages |
 | `/unregister <user>`, `/unverified`, `/inqueue`, `/ping` | Staff and owner tools |
 
 ## The website
@@ -89,6 +95,7 @@ What it is careful about:
 - `robots.txt` asks search engines not to index it.
 
 Sample data for development: `python database/seed_dummy.py` (100 players, 20 teams, a finished bracket),
+`--swiss` plays a full Swiss + knockout, `--swiss --live` stops mid-Swiss with a live match, `--live` leaves a knockout match live.
 `python database/seed_dummy.py --clear` removes only that data.
 `--live` loads the same tournament but only partway through (a live match, upcoming ones, undecided slots).
 To test with real Riot data, `python database/import_match.py "Name#TAG"` (or a match id) puts one finished game on the Bracket page; `--clear` removes it.

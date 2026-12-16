@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS teams (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    captain_id INTEGER REFERENCES players(discord_id) ON DELETE SET NULL   -- who created it; NULL if a manager made it for others
+    captain_id INTEGER REFERENCES players(discord_id) ON DELETE SET NULL,  -- who created it; NULL if a manager made it for others
+    seed       INTEGER                                                       -- 1 = strongest by average rank; set when the tournament starts
 );
 
 CREATE TABLE IF NOT EXISTS team_members (
@@ -90,6 +91,8 @@ CREATE TABLE IF NOT EXISTS matches (
     status       TEXT NOT NULL DEFAULT 'scheduled',   -- scheduled | live | done
     scheduled_at TEXT,
     stage        TEXT NOT NULL DEFAULT 'knockout',    -- swiss | knockout
+    started_at   TEXT,                                -- when /match start (or the end of the last game) said the next game could begin
+    channel_id   INTEGER,                             -- where the bot announces this match's results
     UNIQUE (stage, round, slot)
 );
 
@@ -102,6 +105,7 @@ CREATE TABLE IF NOT EXISTS games (
     winner     INTEGER REFERENCES teams(id),
     duration_s INTEGER,
     data       TEXT,
+    riot_match_id TEXT,                               -- Riot's id for the game, so one game is never saved twice (unique index: see db.py)
     UNIQUE (match_id, game_no)
 );
 

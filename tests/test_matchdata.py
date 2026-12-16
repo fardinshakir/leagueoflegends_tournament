@@ -44,4 +44,11 @@ top = data["players"][0]
 assert top["champion"] == "Wukong" and top["lane"] == "TOP" and top["discord_id"] == "901" and top["cs"] == 110 and top["items"][6] == 1006
 assert [p["lane"] for p in data["players"][5:]] == ["UTILITY", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"]   # no lane data: roster lane, else order
 assert data["version"] == "16.24.1"
+
+# the same game with team a on RED side (teams swap sides between games of a series): everything flips to match.team_a
+swapped, w2, _ = to_game(match, {"info": {"frames": frames}}, {266: "Aatrox", 103: "Ahri"}, {"monkeyking": "Wukong"},
+                         {f"u{i}": str(900 + i) for i in range(1, 11)}, {"u6": "UTILITY"}, a_is_blue=False)
+assert w2 == "b" and swapped["gold_diff"] == [-g for g in data["gold_diff"]] and swapped["bans"] == {"a": ["Ahri"], "b": ["Aatrox"]}
+assert swapped["b"] == data["a"] and [(e["type"], e["side"]) for e in swapped["events"]] == [("firstblood", "a"), ("tower", "b"), ("dragon", "b"), ("nexus", "b")]
+assert next(p for p in swapped["players"] if p["discord_id"] == "901")["side"] == "b"
 print("ok")

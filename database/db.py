@@ -23,6 +23,7 @@ def connect() -> sqlite3.Connection:
             con.execute(f"ALTER TABLE players ADD COLUMN {col} {typ}")
     if "captain_id" not in {r[1] for r in con.execute("PRAGMA table_info(teams)")}:
         con.execute("ALTER TABLE teams ADD COLUMN captain_id INTEGER REFERENCES players(discord_id) ON DELETE SET NULL")
+    add_columns(con, "teams", {"seed": "INTEGER"})
     if "stage" not in {r[1] for r in con.execute("PRAGMA table_info(matches)")}:
         # Older DBs have UNIQUE (round, slot). SQLite can't change that in place, so rebuild the table (foreign keys off, or the
         # drop would cascade into games). Every existing match was a knockout match.
@@ -34,7 +35,17 @@ def connect() -> sqlite3.Connection:
             con.execute("DROP TABLE matches")
             con.execute("ALTER TABLE matches_new RENAME TO matches")
         con.execute("PRAGMA foreign_keys = ON")
+    add_columns(con, "matches", {"started_at": "TEXT", "channel_id": "INTEGER"})
+    add_columns(con, "games", {"riot_match_id": "TEXT"})
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS games_riot_match ON games (riot_match_id)")
     return con
+
+
+def add_columns(con, table, columns):
+    have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+    for col, typ in columns.items():
+        if col not in have:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
 
 
 def _matches_sql():

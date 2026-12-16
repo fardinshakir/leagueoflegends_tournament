@@ -1,4 +1,4 @@
-"""Staff and owner tools: /ping, /allowswitch, /unregister, /unverified, /apitest, /inqueue."""
+"""Staff and owner tools: /ping, /allowswitch, /unregister, /unverified, /apitest, /inqueue, /dummy."""
 import time
 import traceback
 
@@ -6,7 +6,9 @@ import discord
 from discord.ext import commands
 
 import riot
+from database import seed_dummy
 from cogs.registration import checked, sweep_stale
+from bracketing import started
 from cogs.team import remove_member
 from core import STAFF_ROLE, bot, can_manage, db, is_staff, log, report
 from riot import RiotError
@@ -131,6 +133,29 @@ class Admin(commands.Cog):
                         value=lines(icon, lambda r: f" · {int((r['expires_at'] - now) / 60)} min left · {last_check(r['discord_id'])}")[:1024])
         embed.add_field(name=f"Verified, stats loading ({len(stats)})", inline=False, value=lines(stats, lambda r: "")[:1024])
         await ctx.respond(embed=embed, ephemeral=True)
+
+
+    dummy = discord.SlashCommandGroup("dummy", "Mock teams and matches for testing the website (bot owner only)")
+
+    @dummy.command(name="create", description="Fill the bot and the /demo web page with made-up teams and matches (replaces earlier dummy data)")
+    async def dummy_create(self, ctx: discord.ApplicationContext,
+                           kind: discord.Option(str, "What to build", choices=["swiss", "swiss-live", "knockout", "knockout-live"], default="swiss")):
+        if not await bot.is_owner(ctx.author):
+            return await ctx.respond("Only the bot owner can use this.", ephemeral=True)
+        await ctx.defer(ephemeral=True)
+        fake = db.execute("SELECT 1 FROM players WHERE puuid LIKE 'dummy-%'").fetchone()
+        if started(db) and not fake:
+            return await ctx.respond("A real bracket is running; dummy matches would clash with it.")
+        summary = seed_dummy.build(db, swiss=kind.startswith("swiss"), live=kind.endswith("live"))
+        await ctx.respond(f"{summary}\nShown only on the website's /demo page. Dummy matches count as a started bracket "
+                          f"(non-staff can't `/team create`), so run `/dummy remove` when done.")
+
+    @dummy.command(name="remove", description="Delete all dummy teams, players and matches")
+    async def dummy_remove(self, ctx: discord.ApplicationContext):
+        if not await bot.is_owner(ctx.author):
+            return await ctx.respond("Only the bot owner can use this.", ephemeral=True)
+        seed_dummy.clear(db)
+        await ctx.respond("Dummy data removed, and gone from the website.", ephemeral=True)
 
 
 def setup(bot):
