@@ -302,3 +302,6 @@ h3 { font:600 13px var(--disp);   color:var(--muted); margin:24px 0 4px; padding
 .pn-btn { text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .pn-btn:hover { text-decoration:underline; }
 .mvp { margin-left:6px; font-size:9px; font-weight:700; letter-spacing:.06em; padding:1px 5px; border-radius:3px; background:var(--gold); color:#fff; vertical-align:1px; }
 .t-empty { padding:14px; color:var(--muted); }
+.sb-items { grid-column:3 / -1; display:flex; gap:2px; padding-bottom:2px; } .sb-items .ico { width:20px; height:20px; border-radius:3px; }
+.bstatus { font:600 11px var(--sans); color:var(--muted); padding:3px 8px; border-top:1px solid var(--line-2); }
+.live { color:#e5484d; font-weight:700; letter-spacing:.04em; } .bstatus.live::before, b.live::before { content:"\25CF  "; }

@@ -22,7 +22,25 @@ def connect() -> sqlite3.Connection:
             con.execute(f"ALTER TABLE players ADD COLUMN {col} {typ}")
     if "captain_id" not in {r[1] for r in con.execute("PRAGMA table_info(teams)")}:
         con.execute("ALTER TABLE teams ADD COLUMN captain_id INTEGER REFERENCES players(discord_id) ON DELETE SET NULL")
+    if "stage" not in {r[1] for r in con.execute("PRAGMA table_info(matches)")}:
+        # Older DBs have UNIQUE (round, slot). SQLite can't change that in place, so rebuild the table (foreign keys off, or the
+        # drop would cascade into games). Every existing match was a knockout match.
+        con.execute("PRAGMA foreign_keys = OFF")
+        with con:                                                       # (create, copy, drop, rename: renaming the old table would repoint games at it)
+            con.executescript(_matches_sql().replace("CREATE TABLE IF NOT EXISTS matches", "CREATE TABLE matches_new"))
+            con.execute("INSERT INTO matches_new (id, round, slot, team_a, team_b, seed_a, seed_b, best_of, winner, status, scheduled_at) "
+                        "SELECT id, round, slot, team_a, team_b, seed_a, seed_b, best_of, winner, status, scheduled_at FROM matches")
+            con.execute("DROP TABLE matches")
+            con.execute("ALTER TABLE matches_new RENAME TO matches")
+        con.execute("PRAGMA foreign_keys = ON")
     return con
+
+
+def _matches_sql():
+    """The CREATE TABLE for matches, straight from schema.sql."""
+    text = (HERE / "schema.sql").read_text()
+    start = text.index("CREATE TABLE IF NOT EXISTS matches")
+    return text[start:text.index(");", start) + 2]
 
 
 if __name__ == "__main__":

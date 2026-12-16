@@ -90,6 +90,8 @@ What it is careful about:
 
 Sample data for development: `python database/seed_dummy.py` (100 players, 20 teams, a finished bracket),
 `python database/seed_dummy.py --clear` removes only that data.
+`--live` loads the same tournament but only partway through (a live match, upcoming ones, undecided slots).
+To test with real Riot data, `python database/import_match.py "Name#TAG"` (or a match id) puts one finished game on the Bracket page; `--clear` removes it.
 
 ## Deploying
 

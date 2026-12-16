@@ -550,6 +550,8 @@ function matchCard(m, isFinal) {
     if (id != null) { (rowsByTeam[id] ??= []).push(row); row.onmouseenter = () => track(id); row.onmouseleave = () => track(null); }
     card.append(row);
   });
+  if (m.status === "live") card.append(el("div", "bstatus live", "LIVE"));
+  else if (m.winner == null && m.scheduled_at && m.team_a != null && m.team_b != null) card.append(el("div", "bstatus", fmtWhen(m.scheduled_at)));
   const ta = teamById(m.team_a), tb = teamById(m.team_b);
   card.title = `${ta ? ta.name : "TBD"} vs ${tb ? tb.name : "TBD"}`;
   card.onclick = () => openMatch(m);
@@ -842,6 +844,11 @@ function scoreboard(m, side, g) {
     row.append(rl, champImg(pl.champion), name, el("span", "", `${pl.k} / ${pl.d} / ${pl.a}`),
       el("span", "", teamKills ? `${Math.round((pl.k + pl.a) / teamKills * 100)}%` : "–"), el("span", "", String(pl.cs)), el("span", "", kfmt(pl.gold)), dmg,
       el("span", "", pl.vision == null ? "–" : String(pl.vision)));
+    if (pl.items && d.version) {                                           // item icons come from Data Dragon (the page's CSP allows that host)
+      const bag = el("span", "sb-items");
+      pl.items.forEach(id => { if (id) { const i = img(`https://ddragon.leagueoflegends.com/cdn/${d.version}/img/item/${id}.png`, "ico"); i.alt = ""; bag.append(i); } });
+      if (bag.children.length) row.append(bag);
+    }
     box.append(row);
   }
   return box;
@@ -896,6 +903,7 @@ function openMatch(m, startTab = 0) {
   const R = totalRounds(), ta = teamById(m.team_a), tb = teamById(m.team_b), [sa, sb] = seriesScore(m);
   const close = closeButton();
   const head = el("div", "mhead muted", `${roundLabel(m.round, R)} · Best of ${m.best_of}${m.scheduled_at ? " · " + fmtWhen(m.scheduled_at) : ""}`);
+  if (m.status === "live") head.append(" · ", el("b", "live", "LIVE"));
   const line = el("div", "mscore"), side = (t, seed, cls, won) => {
     const s = el("div", `mt ${cls}${won ? " win" : ""}`), n = el("div", "mn"); n.append(el("span", `dot ${cls}`), t ? t.name : "TBD");
     s.append(n, el("div", "muted", seed == null ? "" : `Seed ${seed}`)); return s;
@@ -928,7 +936,7 @@ function section(title, node, linkText, href) {
 function matchRow(m, R) {
   const b = el("button", "mrow2"), done = m.winner != null, [sa, sb] = seriesScore(m), ta = teamById(m.team_a), tb = teamById(m.team_b);
   const side = (t, id, cls) => { const d = el("span", `tm ${cls}${done ? (m.winner === id ? " win" : " lose") : ""}`); d.append(...(cls === "a" ? [mono(t), el("span", "nm", t ? t.name : "TBD")] : [el("span", "nm", t ? t.name : "TBD"), mono(t)])); return d; };
-  b.append(el("span", "rd", roundLabel(m.round, R)), side(ta, m.team_a, "a"), el("span", "sc" + (m.games.length ? "" : " tbp"), m.games.length ? `${sa} – ${sb}` : "vs"), side(tb, m.team_b, "b"));
+  b.append(el("span", "rd" + (m.status === "live" ? " live" : ""), m.status === "live" ? "LIVE" : roundLabel(m.round, R)), side(ta, m.team_a, "a"), el("span", "sc" + (m.games.length ? "" : " tbp"), m.games.length ? `${sa} – ${sb}` : "vs"), side(tb, m.team_b, "b"));
   b.onclick = () => goto(`#bracket/${m.round}-${m.slot}`);
   return b;
 }

@@ -74,8 +74,9 @@ CREATE TABLE IF NOT EXISTS team_members (
     PRIMARY KEY (team_id, discord_id)
 );
 
--- Single-elimination bracket. round 1 is the first round; slot is the position within the round, so the two
--- matches feeding (round r, slot s) are (r-1, 2s) and (r-1, 2s+1). A NULL team means "to be decided".
+-- Matches, in two stages: 'swiss' (round = Swiss round, slot = just an order) and 'knockout' (a single-elimination bracket:
+-- round 1 is the first round and slot the position in it, so the two matches feeding (round r, slot s) are (r-1, 2s) and
+-- (r-1, 2s+1)). A NULL team means "to be decided".
 CREATE TABLE IF NOT EXISTS matches (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     round        INTEGER NOT NULL,
@@ -88,7 +89,8 @@ CREATE TABLE IF NOT EXISTS matches (
     winner       INTEGER REFERENCES teams(id),
     status       TEXT NOT NULL DEFAULT 'scheduled',   -- scheduled | live | done
     scheduled_at TEXT,
-    UNIQUE (round, slot)
+    stage        TEXT NOT NULL DEFAULT 'knockout',    -- swiss | knockout
+    UNIQUE (stage, round, slot)
 );
 
 -- One row per game in a series. data is JSON (team totals, per-minute gold and kill timelines, player lines);

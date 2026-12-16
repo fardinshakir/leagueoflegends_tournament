@@ -1,6 +1,7 @@
 """Fill the DB with 100 fake players, 20 balanced 5-player teams and a finished 16-team bracket for testing the web pages.
 
     python database/seed_dummy.py           # (re)create the dummy data
+    python database/seed_dummy.py --live    # the same, but the tournament is only partway through: a live match, upcoming ones, TBD slots
     python database/seed_dummy.py --clear   # remove it again
 
 Dummy rows are flagged so your real players are never touched: puuid starts with "dummy-" and the
@@ -141,6 +142,28 @@ def clear(con):
     con.commit()
 
 
+def make_live(matches):
+    """Rewind a finished bracket to two rounds before the end: the next round has one match live (a best-of series is 1-0 up)
+    and the rest scheduled, and everything after that is still to be decided."""
+    now = datetime.now(timezone.utc)
+    last = max(m["round"] for m in matches)
+    cut = max(last - 2, 1)                                                     # rounds up to this one stay finished
+    upcoming = 0
+    for m in matches:
+        if m["round"] <= cut:
+            continue
+        m["winner"] = None
+        if m["round"] == cut + 1:
+            live = m["slot"] == 0
+            m["status"] = "live" if live else "scheduled"
+            m["games"] = m["games"][:1] if live and m["best_of"] > 1 else []
+            m["scheduled_at"] = (now - timedelta(minutes=20) if live else now + timedelta(hours=2 * (upcoming := upcoming + 1))).isoformat()
+        else:                                                                  # its teams depend on matches nobody has played yet
+            m.update(team_a=None, team_b=None, seed_a=None, seed_b=None, status="scheduled", games=[],
+                     scheduled_at=(now + timedelta(days=m["round"] - cut)).isoformat())
+    return matches
+
+
 def main():
     con = connect()
     clear(con)
@@ -172,6 +195,8 @@ def main():
     seeded = sorted(info, key=lambda t: (-t["strength"], t["name"]))[:16]
     start = datetime.now(timezone.utc).replace(hour=18, minute=0, second=0, microsecond=0) - timedelta(days=10)
     matches = bracket_sim.simulate(seeded, rng, start, [c for pool in CHAMPS.values() for c in pool])
+    if "--live" in sys.argv:
+        matches = make_live(matches)
     n_games = 0
     for m in matches:
         games = m.pop("games")
@@ -181,7 +206,7 @@ def main():
             con.execute("INSERT INTO games (match_id, game_no, winner, duration_s, data) VALUES (?, ?, ?, ?, ?)",
                         (mid, n, winner, duration, json.dumps(data)))
     con.commit()
-    champion = next(t["name"] for t in info if t["id"] == matches[-1]["winner"])
+    champion = next((t["name"] for t in info if t["id"] == matches[-1]["winner"]), "not decided yet")
 
     totals = sorted(sum(max(rank_value(p["tier"], p["division"], p["lp"]) if p["tier"] else 0, 0) for _, p in t) / TEAM_SIZE for t in teams)
     print(f"{len(players)} players, {len(teams)} teams of {TEAM_SIZE}. "
