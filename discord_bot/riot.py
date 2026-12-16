@@ -171,7 +171,8 @@ async def _get(s, url, optional=False):
                 if ALERT:
                     ALERT("Riot API key invalid or expired.")
                 raise RiotError("Riot API key invalid or expired.")
-            raise RiotError(f"Riot API error {r.status}.")
+            path = url.split('.api.riotgames.com')[-1].split('?')[0]   # path only, never the key
+            raise RiotError(f"Riot API error {r.status} on {path}: {(await r.text())[:200]}")
 
 
 async def _champ_names(s):
