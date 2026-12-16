@@ -20,8 +20,7 @@
       <a href="#overview" id="tab-overview">Overview</a>
       <a href="#players" id="tab-players">Players</a>
       <a href="#teams" id="tab-teams">Teams</a>
-      <a href="#swiss" id="tab-swiss">Swiss</a>
-      <a href="#bracket" id="tab-bracket">Bracket</a>
+      <a href="#tournament" id="tab-tournament">Tournament</a>
     </nav>
     <div class="top-r">
       <button class="updated" id="refresh" title="Refresh now"><span id="stamp">Loading</span></button>
@@ -68,10 +67,9 @@
     </div>
   </section>
 
-  <section id="swiss-view" hidden></section>
-
-  <section id="bracket-view" hidden>
-    <div class="page-head"><h1>Bracket</h1><p class="sub" id="bcount">&nbsp;</p></div>
+  <section id="tournament-view" hidden>
+  <div id="bracket-view">
+    <div class="page-head"><h1>Playoffs</h1><p class="sub" id="bcount">&nbsp;</p></div>
     <div class="empty" id="bracket-empty" hidden></div>
     <div id="bracket-body">
       <div class="champ-banner" id="champ-banner" hidden></div>
@@ -80,6 +78,8 @@
         <div class="btree" id="btree"></div>
       </div>
     </div>
+  </div>
+  <div id="swiss-view"></div>
   </section>
 
   <footer>

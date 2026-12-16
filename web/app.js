@@ -383,8 +383,7 @@ function showDrawer(d, closeBtn) {
   if (closeBtn && closeBtn.focus) closeBtn.focus();
 }
 function closeDrawer() {
-  if (location.hash.startsWith("#bracket/")) syncHash("#bracket");
-  if (location.hash.startsWith("#swiss/")) syncHash("#swiss");
+  if (/^#(bracket|swiss)\//.test(location.hash)) syncHash("#tournament");
   $("#drawer").classList.remove("open"); $("#overlay").classList.remove("open");
   $("#drawer").setAttribute("aria-hidden", "true");
   if (lastFocus && lastFocus.focus) lastFocus.focus();
@@ -994,8 +993,8 @@ function renderOverview() {
   if (every.length) {
     const soon = stageFirst(next).slice(0, 4);
     const done = stageFirst(played).reverse().slice(0, 4);
-    if (soon.length) left.append(section("Up next", box(...soon.map(m => matchRow(m, R))), "Bracket", "#bracket"));
-    if (done.length) left.append(section("Latest results", box(...done.map(m => matchRow(m, R))), soon.length ? "" : "Bracket", soon.length ? "" : "#bracket"));
+    if (soon.length) left.append(section("Up next", box(...soon.map(m => matchRow(m, R))), "Tournament", "#tournament"));
+    if (done.length) left.append(section("Latest results", box(...done.map(m => matchRow(m, R))), soon.length ? "" : "Tournament", soon.length ? "" : "#tournament"));
   }
   if (teams.length) {
     const top = [...teams].sort((a, b) => (teamStats(b, fill).avg ?? -1) - (teamStats(a, fill).avg ?? -1)).slice(0, 5);
@@ -1062,22 +1061,26 @@ function renderSwiss() {
   }
 }
 
-const VIEWS = { overview: renderOverview, players: render, teams: renderTeams, swiss: renderSwiss, bracket: renderBracket };
+const VIEWS = { overview: renderOverview, players: render, teams: renderTeams, tournament: () => {                                       // one page: playoffs on top once they exist, then the Swiss stage
+  renderBracket(); renderSwiss();
+  $("#bracket-view").hidden = !bracket.length; $("#swiss-view").hidden = !swiss.length && bracket.length > 0;
+} };
 const syncHash = h => {   // update the address bar without triggering a re-render (replaceState fires no hashchange)
   if (location.hash !== h) history.replaceState(null, "", h);
 };
 let viewShown = null;
 function route() {
   const [path] = location.hash.slice(1).split("?"), [name, arg, game] = path.split("/");
-  const v = VIEWS[name] ? name : "overview";
+  const stage = name === "swiss" ? swiss : bracket;                           // #swiss/1-0 and #bracket/1-0 are match links into the one page
+  const v = name === "swiss" || name === "bracket" ? "tournament" : VIEWS[name] ? name : "overview";
   document.title = `${v === "overview" ? siteName : `${title(v)} · ${siteName}`}`;
   for (const n of Object.keys(VIEWS)) { $(`#${n}-view`).hidden = v !== n; const t = $(`#tab-${n}`); t.classList.toggle("on", v === n); if (v === n) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current"); }
   if (v === "players" && viewShown !== "players") stateFromHash();   // read filters from the link only when arriving, not on every refresh
   if (v !== viewShown) window.scrollTo(0, 0);
   viewShown = v;
   VIEWS[v]();
-  if ((v === "bracket" || v === "swiss") && arg) {                           // deep link to a match
-    const m = (v === "swiss" ? swiss : bracket).find(x => `${x.round}-${x.slot}` === arg);
+  if (v === "tournament" && arg) {                                            // deep link to a match
+    const m = stage.find(x => `${x.round}-${x.slot}` === arg);
     if (m) openMatch(m, Math.min(Number(game) || 0, m.games.length));
   }
 }
