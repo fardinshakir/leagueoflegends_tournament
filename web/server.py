@@ -119,11 +119,13 @@ def players():
 def teams():
     """Each team with its roster: public player fields plus the member's slot."""
     result = []
-    for t in query("SELECT id, name FROM teams ORDER BY name COLLATE NOCASE"):
+    for t in query("SELECT id, name, captain_id FROM teams ORDER BY name COLLATE NOCASE"):
         members = query(
             f"SELECT p.discord_id, {', '.join('p.' + f for f in PLAYER_FIELDS)}, p.{HAS_AVATAR}, m.slot FROM team_members m "
             "JOIN players p ON p.discord_id = m.discord_id WHERE m.team_id = ? AND p.verified = 1 ORDER BY p.game_name COLLATE NOCASE", (t["id"],))
         t["members"] = [{**_player(r), "slot": r["slot"]} for r in members]
+        t["captain"] = public_id(t["captain_id"]) if t["captain_id"] else None      # the member's opaque id, never the Discord id
+        del t["captain_id"]
         result.append(t)
     return result
 

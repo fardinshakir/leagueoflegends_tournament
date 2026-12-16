@@ -55,9 +55,27 @@ async def limiter_checks():
 
 
 async def verify_checks():
-    source = (ROOT / "discord_bot" / "bot.py").read_text(encoding="utf-8").replace('bot.run(os.environ["DISCORD_TOKEN"])', "")
-    bot = {"__name__": "bot_under_test", "__file__": str(ROOT / "discord_bot" / "bot.py")}
-    exec(compile(source, "bot.py", "exec"), bot)
+    import core
+    from cogs import admin, profiles, registration, team as team_mod
+
+    mods = (core, profiles, registration, team_mod, admin)
+    bot = {}
+    for m in mods:
+        bot.update(vars(m))                                                   # read-only snapshot, by name
+    cogs = [profiles.Profiles(), registration.Registration(), team_mod.Team(), admin.Admin()]
+    for c in cogs:
+        core.bot.add_cog(c)                                                   # as bot.py does: registers every command
+
+    def patch(**kw):                                                          # swap a name in every module that uses it
+        for name, value in kw.items():
+            for m in mods:
+                if hasattr(m, name):
+                    setattr(m, name, value)
+
+    async def run(command, *args):
+        cog = next(c for c in cogs if hasattr(type(c), command))
+        return await getattr(type(cog), command).callback(cog, *args)
+
     db, said, cards = bot["db"], [], []
 
     async def fetch_player(riot_id=None, puuid=None):
@@ -73,7 +91,7 @@ async def verify_checks():
     async def post(*_, **kw):
         cards.append(kw["embed"])
 
-    bot.update(fetch_player=fetch_player, grant_roles=grant_roles, build_embed=lambda p: p["game_name"])
+    patch(fetch_player=fetch_player, grant_roles=grant_roles, build_embed=lambda p: p["game_name"])
     ctx = types.SimpleNamespace(author=types.SimpleNamespace(id=7, mention="@ann"), respond=respond,
                                 followup=types.SimpleNamespace(send=post), channel=types.SimpleNamespace(send=post))
     reg = {"puuid": "p1", "game_name": "Ann", "tag_line": "NA1", "icon": 5}
@@ -83,7 +101,7 @@ async def verify_checks():
     async def lookup_icon(puuid, platform=None):
         return "na1", wearing[0]
 
-    bot.update(lookup_icon=lookup_icon, RECHECK=0)
+    patch(lookup_icon=lookup_icon, RECHECK=0)
     bot["start_registration"](7, {"puuid": "p1", "game_name": "Ann", "tag_line": "NA1", "icon_id": 1})
     bot["db"].execute("UPDATE pending_registrations SET icon = 5")
     bot["watching"][7] = (ctx, bot["time"].time())
@@ -127,8 +145,8 @@ async def verify_checks():
     async def defer(**_):
         pass
 
-    bot["bot"].is_owner = is_owner
-    bot.update(fetch_player=live, build_embed=lambda p: p["top_champions"])
+    core.bot.is_owner = is_owner
+    patch(fetch_player=live, build_embed=lambda p: p["top_champions"])
     sent = []
 
     async def answer(text=None, embed=None, **_):
@@ -136,33 +154,33 @@ async def verify_checks():
 
     who = types.SimpleNamespace(author=ctx.author, respond=answer, defer=defer)
     before = db.execute("SELECT count(*) FROM players").fetchone()[0]
-    await bot["info"].callback(who, None, "Zed#NA1")
+    await run("info", who, None, "Zed#NA1")
     owner[0] = True
-    await bot["info"].callback(who, None, "Zed#NA1")
+    await run("info", who, None, "Zed#NA1")
     assert "isn't registered" in sent[0] and "Ahri" in sent[1], sent
     assert db.execute("SELECT count(*) FROM players").fetchone()[0] == before
 
     # /inqueue lists whoever is waiting, for the owner only
     bot["start_registration"](8, {"puuid": "p8", "game_name": "Bo", "tag_line": "NA1", "icon_id": 1})
-    bot["build_embed"] = None
+    patch(build_embed=None)
     sent.clear()
-    await bot["inqueue"].callback(who)
+    await run("inqueue", who)
     assert "Bo#NA1" in sent[0].fields[0].value and "not checked yet" in sent[0].fields[0].value, sent[0].fields
     owner[0] = False
-    await bot["inqueue"].callback(who)
+    await run("inqueue", who)
     assert sent[1] == "Only the bot owner can see this."
 
     # /apitest: owner only, shows each API's status, and spots players saved under another key
     async def check_api(riot_id):
         return [("account-v1", 200), ("league-v4", 403)], "another-puuid"
 
-    real_check, bot["riot"].check_api = bot["riot"].check_api, check_api
+    real_check, riot.check_api = riot.check_api, check_api
     sent.clear()
-    await bot["apitest"].callback(who, None)
+    await run("apitest", who, None)
     owner[0] = True
     db.execute("INSERT INTO players (discord_id, puuid, game_name, tag_line) VALUES (49, 'p49', 'Di', 'NA1')")
-    await bot["apitest"].callback(who, "di#na1")
-    owner[0], bot["riot"].check_api = False, real_check
+    await run("apitest", who, "di#na1")
+    owner[0], riot.check_api = False, real_check
     assert "Only" in sent[0] and "403 key refused" in sent[1] and "different API key" in sent[1], sent
     db.execute("DELETE FROM players WHERE discord_id = 49")
 
@@ -174,11 +192,11 @@ async def verify_checks():
     db.execute("INSERT INTO matches (round, slot, team_a, best_of) VALUES (1, 0, 2, 1)")
     db.commit()
     sent.clear()
-    who.author.roles, who.author.display_name = [], "ann"
-    await bot["team_remove"].callback(who, "reds")
-    who.author.roles = [types.SimpleNamespace(name="Gaming Staff")]
-    await bot["team_remove"].callback(who, "reds")
-    await bot["team_remove"].callback(who, "Blues")
+    who.author.roles, who.author.display_name, who.guild = [], "ann", None
+    await run("team_remove", who, "reds")
+    who.author.roles = [types.SimpleNamespace(name="Staff")]
+    await run("team_remove", who, "reds")
+    await run("team_remove", who, "Blues")
     assert "Only" in sent[0] and "Removed **Reds**" in sent[1] and "in the bracket" in sent[2], sent
     assert db.execute("SELECT count(*) FROM team_members").fetchone()[0] == 0
 
@@ -191,12 +209,39 @@ async def verify_checks():
     async def quiet(*_, **__):
         pass
 
-    maker = types.SimpleNamespace(author=types.SimpleNamespace(id=65, mention="@e", display_name="e"), defer=quiet,
+    maker = types.SimpleNamespace(guild=None, author=types.SimpleNamespace(id=65, mention="@e", display_name="e", roles=[types.SimpleNamespace(name="Staff")]), defer=quiet,
                                   respond=quiet, delete=quiet, channel=types.SimpleNamespace(send=quiet))
-    await bot["team_create"].callback(maker, "Greens", *[types.SimpleNamespace(id=u, mention=str(u)) for u in (65, 64, 63, 62, 61)])
+    await run("team_create", maker, "Greens", *[types.SimpleNamespace(id=u, mention=str(u)) for u in (65, 64, 63, 62, 61)])
     slots = dict(db.execute("SELECT discord_id, slot FROM team_members"))
     assert slots == {65: "TOP", 64: "JUNGLE", 63: "MIDDLE", 62: "BOTTOM", 61: "UTILITY"}, slots
-    assert [o.name for o in bot["team_create"].options] == ["name", "top", "jungle", "mid", "bot", "support"]
+    group = next(c for c in core.bot.pending_application_commands if c.name == "team")
+    create = next(c for c in group.subcommands if c.name == "create")
+    assert [o.name for o in create.options] == ["name", "top", "jungle", "mid", "bot", "support"] and group.guild_ids == [1]
+    assert db.execute("SELECT captain_id FROM teams WHERE name = 'Greens'").fetchone()[0] == 65
+
+    # leaving: a member just goes, the captain loses the captaincy, and an emptied team is deleted unless it's in the bracket
+    greens = dict(db.execute("SELECT id, name, captain_id FROM teams WHERE name = 'Greens'").fetchone())
+    assert not bot["in_bracket"](greens["id"])
+    assert await bot["remove_member"](None, greens, 61) == "removed" and await bot["remove_member"](None, greens, 61) is None
+    assert await bot["remove_member"](None, greens, 65) == "removed"
+    assert db.execute("SELECT captain_id FROM teams WHERE id = ?", (greens["id"],)).fetchone()[0] is None
+    for uid in (64, 63, 62):
+        status = await bot["remove_member"](None, greens, uid)
+    assert status == "deleted" and not db.execute("SELECT 1 FROM teams WHERE id = ?", (greens["id"],)).fetchone()
+    db.execute("INSERT INTO teams (id, name) VALUES (9, 'Gold')")
+    db.execute("INSERT INTO team_members (team_id, discord_id, slot) VALUES (9, 65, 'TOP')")
+    db.execute("INSERT INTO matches (round, slot, team_a, best_of) VALUES (1, 5, 9, 1)")
+    assert await bot["remove_member"](None, {"id": 9, "captain_id": None}, 65) == "removed"   # in the bracket: kept, even empty
+    db.execute("INSERT INTO team_members (team_id, discord_id, slot) VALUES (9, 65, 'TOP')")
+    db.commit()
+
+    # a player on a team can't switch Riot accounts unless staff approved it; the approval is used up by the switch
+    assert bot["switch_lock"](65, "new") == "Gold" and bot["switch_lock"](65, "p65") is None
+    db.execute("UPDATE players SET switch_ok = 1 WHERE discord_id = 65")
+    assert bot["switch_lock"](65, "new") is None
+    bot["mark_verified"](65, dict(puuid="new", game_name="N", tag_line="X"), "na1", 1)
+    row = db.execute("SELECT puuid, switch_ok, tier, summoner_level FROM players WHERE discord_id = 65").fetchone()
+    assert tuple(row) == ("new", 0, None, None) and db.execute("SELECT 1 FROM team_members WHERE discord_id = 65").fetchone()
 
     # a channel the bot can't write in: the card stays in the private reply, which must not be deleted
     posted = []
@@ -215,7 +260,7 @@ async def verify_checks():
     async def dm_owner(text):
         dms.append(text)
 
-    bot["dm_owner"] = dm_owner
+    patch(dm_owner=dm_owner)
     bot["alerted"].clear()
     for _ in range(3):
         bot["report"]("Riot API key invalid or expired.")

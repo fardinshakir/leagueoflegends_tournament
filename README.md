@@ -8,7 +8,8 @@ A Discord bot plus a small read-only website for running a community League of L
 - **The website** shows players, teams and a bracket with match details (draft, objective timeline, gold graph, scoreboards).
 
 ```
-discord_bot/   the bot (py-cord): commands, Riot API client, team and lane logic
+discord_bot/   the bot (py-cord): bot.py starts it, core.py and roles.py are shared, riot.py/sync.py talk to Riot,
+               and cogs/ holds the commands: registration.py, profiles.py, team.py, admin.py
 database/      SQLite schema + helpers, and a demo-data generator
 web/           the read-only website (Python standard library only, no dependencies)
 ```
@@ -35,6 +36,7 @@ python web/server.py                             # the site, at http://127.0.0.1
 | `SYNC_CALLS_PER_2MIN` | Riot calls the background sync may use (default 50 of the dev key's 100 per 2 min) |
 | `RIOT_MAX_GAMES` | most games analysed per player (default 2000) |
 | `RIOT_LIMITS` | your key's limits as `calls/seconds` pairs (default `20/1,100/120`, a development or personal key; production is `500/10,30000/600`). Calls queue rather than fail: commands first, then new players' stats, then history |
+| `CAPTAIN_ROLE` | role name or id needed to `/team create` (default `Captain`; empty = anyone can). Staff can always create |
 | `VERIFIED_ROLE` / `UNVERIFIED_ROLE` | role names (or ids). Verifying gives the first and removes the second (default `Verified` / `Unverified`; empty `VERIFIED_ROLE` turns it off) |
 
 **Roles:** create a `Verified` role (and optionally `Unverified`) in your server, give the bot the **Manage Roles** permission,
@@ -55,8 +57,14 @@ fetches only new games. Profiles fill in while it runs and say "still syncing".
 | `/update` | refreshes your stats |
 | `/info [user] [riot_id]` | shows a player's profile |
 | `/apitest [riot_id]` | bot owner only: checks the Riot key against every API the bot uses |
-| `/team create` | creates a team of five registered Discord users (you must be on it, or have Manage Server) |
-| `/team remove` | deletes a team that isn't in the bracket (Gaming Staff, server managers or the bot owner) |
+| `/team create` | creates a team of five (needs the Captain role; you must be on it, unless you're Staff). You become its captain |
+| `/team info <team>` | shows a team's roster, ranks and captain |
+| `/team rename`, `/team add`, `/team kick` | captain or Staff; once a team is in the bracket, Staff only |
+| `/team captain <team> <player>` | hand the captaincy to a teammate (captain or Staff) |
+| `/team leave` | leave your team (a captain hands over first) |
+| `/team remove` | deletes a team that isn't in the bracket (Staff, server managers or the bot owner) |
+| `/allowswitch <user>` | Staff: lets a player who is on a team switch Riot accounts once (otherwise their account is locked) |
+| `/unregister <user>`, `/unverified`, `/inqueue`, `/ping` | Staff and owner tools |
 
 ## The website
 

@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS players (
     rank_updated   TEXT,     -- ISO timestamp of last Riot fetch
     verified       INTEGER NOT NULL DEFAULT 0,   -- 1 once the owner proved the Riot account with the icon challenge (/verify)
     verified_at    TEXT,
+    switch_ok      INTEGER NOT NULL DEFAULT 0,   -- staff approved this player (who is on a team) switching Riot accounts; cleared once used
     discord_name       TEXT,   -- server display name, shown on the website
     discord_avatar     BLOB,   -- a 64px PNG copy: Discord's own avatar URL would reveal the user id
     discord_avatar_key TEXT,   -- Discord's hash for that avatar, so it is only downloaded when it changes
@@ -62,7 +63,8 @@ CREATE TABLE IF NOT EXISTS players (
 CREATE TABLE IF NOT EXISTS teams (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT NOT NULL UNIQUE,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    captain_id INTEGER REFERENCES players(discord_id) ON DELETE SET NULL   -- who created it; NULL if a manager made it for others
 );
 
 CREATE TABLE IF NOT EXISTS team_members (

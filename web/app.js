@@ -452,7 +452,7 @@ function openTeam(t) {
   d.append(el("h3", "", "Roster"));
   for (const m of byLane(t.members)) {
     const r = el("button", "mrow"), grow = el("div", "grow"), nm = el("div", "nm", m.game_name), ro = el("div", "ro");
-    nm.append(el("span", "tag muted", "#" + m.tag_line)); if (m.verified) nm.append(vbadge());
+    nm.append(el("span", "tag muted", "#" + m.tag_line)); if (m.verified) nm.append(vbadge()); if (m.id === t.captain) nm.append(el("span", "tag muted", " · Captain"));
     grow.append(nm, el("div", "lvl muted", rankText(m.tier, m.division, m.lp)));
     const dt = discordTag(m, "lvl"); if (dt) grow.append(dt);
     if (m.top_champions.length) grow.append(champStrip(m));
